@@ -5,10 +5,12 @@ import { FunctionCode } from "./functionCodes.js";
 import { buildRtuFrame } from "./rtuFrame.js";
 import {
   createSlaveDataModel,
+  createSlaveDiagnostics,
   defaultSlaveIdentity,
   exceptionPdu,
   handleSlavePdu,
   type SlaveDataModel,
+  type SlaveDiagnostics,
   type SlaveFrameResult,
   type SlaveIdentity,
   type SlavePduResult
@@ -51,6 +53,7 @@ interface VirtualSlaveDevice {
   faults: VirtualDeviceFaults;
   model: SlaveDataModel;
   requests: number;
+  diagnostics: SlaveDiagnostics;
 }
 
 export type VirtualBusFrameResult = (
@@ -121,7 +124,8 @@ export class VirtualSlaveBus {
         holdingRegisterCount: resolvedSizes.holdingRegisters,
         inputRegisterCount: resolvedSizes.inputRegisters
       }),
-      requests: 0
+      requests: 0,
+      diagnostics: createSlaveDiagnostics()
     };
 
     this.devices.set(unitId, device);
@@ -222,7 +226,8 @@ export class VirtualSlaveBus {
         labels: cloneLabels(config.labels ?? {}),
         faults: resolveFaults({ ...noFaults, ...config.faults }),
         model,
-        requests: 0
+        requests: 0,
+        diagnostics: createSlaveDiagnostics()
       });
     }
 
@@ -243,6 +248,7 @@ export class VirtualSlaveBus {
 
     if (!parsed.checkOk) {
       const reason = parsed.checkError === "Error de LRC" ? "crc-error" : "frame-error";
+      if (reason === "crc-error") this.countCommError();
       return { kind: "ignored", reason, summary: parsed.checkError ?? "Trama inválida", unitId, functionCode, changedUnitIds: [], fault: null };
     }
 
@@ -300,6 +306,7 @@ export class VirtualSlaveBus {
     const functionCode = frame[1];
 
     if (!hasValidCrc(frame)) {
+      this.countCommError();
       return { kind: "ignored", reason: "crc-error", summary: "Error de CRC", unitId, functionCode, changedUnitIds: [], fault: null };
     }
 
@@ -340,6 +347,8 @@ export class VirtualSlaveBus {
       return { kind: "ignored", reason: "frame-error", summary: "PDU vacía", unitId, functionCode, changedUnitIds: [], fault: null };
     }
 
+    this.devices.forEach((each) => { each.diagnostics.busMessages += 1; });
+
     if (unitId === 0) {
       return this.handleBroadcast(pdu);
     }
@@ -359,6 +368,15 @@ export class VirtualSlaveBus {
     }
 
     device.requests += 1;
+    const diag = device.diagnostics;
+    diag.serverMessages += 1;
+    const restart = pdu[0] === FunctionCode.Diagnostics && pdu.length >= 3 && pdu[1] === 0 && pdu[2] === 1;
+
+    if (diag.listenOnly && !restart) {
+      diag.noResponse += 1;
+      return { kind: "silenced", summary: "Modo solo escucha (FC08/04): no responde", unitId, functionCode, changedUnitIds: [], fault: null };
+    }
+
     const faults = device.faults;
     const fault = faults.mode === "none" && faults.delayMs === 0 ? null : { ...faults };
 
@@ -378,7 +396,8 @@ export class VirtualSlaveBus {
       };
     }
 
-    const result = handleSlavePdu(pdu, device.model, { unitId, isBroadcast: false, identity: identityOf(device) });
+    const result = handleSlavePdu(pdu, device.model, { unitId, isBroadcast: false, identity: identityOf(device), diagnostics: diag });
+    recordEvent(diag, pdu[0], result);
     const wroteValues = writeFunctionCodes.has(pdu[0]) && result.kind === "response" && !isExceptionFunctionCode(result.pdu[0]);
     const changedUnitIds = wroteValues ? [unitId] : [];
 
@@ -409,12 +428,18 @@ export class VirtualSlaveBus {
     const listening = devices.filter((device) => device.faults.mode !== "no-response");
     const results = listening.map((device) => {
       device.requests += 1;
-      return handleSlavePdu(pdu, device.model, { unitId: device.unitId, isBroadcast: true, identity: identityOf(device) });
+      const result = handleSlavePdu(pdu, device.model, { unitId: device.unitId, isBroadcast: true, identity: identityOf(device), diagnostics: device.diagnostics });
+      device.diagnostics.noResponse += 1;
+      return result;
     });
     const changedUnitIds = writeFunctionCodes.has(functionCode) ? listening.map((device) => device.unitId) : [];
     const first = results[0] ?? { kind: "silenced" as const, summary: "Broadcast ignorado: todos los dispositivos están sin respuesta" };
 
     return { ...first, unitId: 0, functionCode, changedUnitIds, fault: null } as VirtualBusPduResult;
+  }
+
+  private countCommError(): void {
+    this.devices.forEach((device) => { device.diagnostics.busCommErrors += 1; });
   }
 
   private sortedDevices(): VirtualSlaveDevice[] {
@@ -527,4 +552,18 @@ function summarize(device: VirtualSlaveDevice): VirtualDeviceSummary {
     faults: { ...device.faults },
     requests: device.requests
   };
+}
+
+/** FC11/FC12 bookkeeping after one addressed request. */
+function recordEvent(diag: SlaveDiagnostics, functionCode: number, result: SlavePduResult): void {
+  const exception = result.kind === "response" && isExceptionFunctionCode(result.pdu[0]);
+  if (exception) diag.busExceptions += 1;
+  if (result.kind !== "response") diag.noResponse += 1;
+  const isEventQuery = functionCode === FunctionCode.GetCommEventCounter || functionCode === FunctionCode.GetCommEventLog;
+  if (!exception && !isEventQuery && result.kind === "response") diag.eventCount = (diag.eventCount + 1) & 0xffff;
+  if (isEventQuery) return;
+  // Receive event (bit 7) then send event (bit 6; bit 0 = exception sent).
+  diag.events.unshift(0x80);
+  if (result.kind === "response") diag.events.unshift(0x40 | (exception ? 0x01 : 0x00));
+  if (diag.events.length > 64) diag.events.length = 64;
 }

@@ -8,7 +8,48 @@ export interface SlaveDataModel {
   discreteInputs: boolean[];
   holdingRegisters: number[];
   inputRegisters: number[];
+  /** FC20/FC21 files (1..), each 10000 records of one register; created on first use. */
+  files?: Map<number, number[]>;
 }
+
+/** Counters and state behind FC08, FC11 and FC12. */
+export interface SlaveDiagnostics {
+  busMessages: number;
+  busCommErrors: number;
+  busExceptions: number;
+  serverMessages: number;
+  noResponse: number;
+  nak: number;
+  busy: number;
+  overrun: number;
+  /** Successful messages counted by FC11 (excludes FC11/FC12 themselves). */
+  eventCount: number;
+  /** FC12 event bytes, most recent first (64 max). */
+  events: number[];
+  diagnosticRegister: number;
+  /** FC08/04: no responses until FC08/01. */
+  listenOnly: boolean;
+}
+
+export function createSlaveDiagnostics(): SlaveDiagnostics {
+  return {
+    busMessages: 0,
+    busCommErrors: 0,
+    busExceptions: 0,
+    serverMessages: 0,
+    noResponse: 0,
+    nak: 0,
+    busy: 0,
+    overrun: 0,
+    eventCount: 0,
+    events: [],
+    diagnosticRegister: 0,
+    listenOnly: false
+  };
+}
+
+const FILE_RECORDS = 10000;
+const FIFO_MAX = 31;
 
 export interface CreateSlaveDataModelOptions {
   coilCount?: number;
@@ -69,6 +110,7 @@ export interface SlavePduContext {
   unitId: number;
   isBroadcast: boolean;
   identity?: SlaveIdentity;
+  diagnostics?: SlaveDiagnostics;
 }
 
 export function createSlaveDataModel(options: CreateSlaveDataModelOptions = {}): SlaveDataModel {
@@ -149,6 +191,20 @@ export function handleSlavePdu(pdu: Uint8Array, model: SlaveDataModel, context: 
       return isBroadcast ? ignoredReadBroadcast(functionCode) : reportServerId(data, context);
     case FunctionCode.EncapsulatedInterface:
       return isBroadcast ? ignoredReadBroadcast(functionCode) : readDeviceIdentification(data, context);
+    case FunctionCode.ReadExceptionStatus:
+      return isBroadcast ? ignoredReadBroadcast(functionCode) : readExceptionStatus(data, model);
+    case FunctionCode.Diagnostics:
+      return diagnostics(data, context);
+    case FunctionCode.GetCommEventCounter:
+      return isBroadcast ? ignoredReadBroadcast(functionCode) : commEventCounter(data, context);
+    case FunctionCode.GetCommEventLog:
+      return isBroadcast ? ignoredReadBroadcast(functionCode) : commEventLog(data, context);
+    case FunctionCode.ReadFileRecord:
+      return isBroadcast ? ignoredReadBroadcast(functionCode) : readFileRecord(data, model);
+    case FunctionCode.WriteFileRecord:
+      return writeFileRecord(pdu, data, model, isBroadcast);
+    case FunctionCode.ReadFifoQueue:
+      return isBroadcast ? ignoredReadBroadcast(functionCode) : readFifoQueue(data, model);
     default:
       return exceptionOrBroadcast(functionCode, ExceptionCode.IllegalFunction, isBroadcast);
   }
@@ -451,4 +507,172 @@ function exceptionOrBroadcast(functionCode: number, exceptionCode: ExceptionCode
         pdu: exceptionPdu(functionCode, exceptionCode),
         summary: `Exception ${exceptionCode} for ${functionCodeName(functionCode)}`
       };
+}
+
+/** FC07: eight status bits; the simulator reports coils 0..7. */
+function readExceptionStatus(data: Uint8Array, model: SlaveDataModel): SlavePduResult {
+  if (data.length !== 0) return exceptionOrBroadcast(FunctionCode.ReadExceptionStatus, ExceptionCode.IllegalDataValue, false);
+  const status = packBits(Array.from({ length: 8 }, (_, index) => model.coils[index] ?? false))[0];
+  return { kind: "response", pdu: Uint8Array.of(FunctionCode.ReadExceptionStatus, status), summary: `Read Exception Status 0x${status.toString(16).padStart(2, "0")}` };
+}
+
+function diagnostics(data: Uint8Array, context: SlavePduContext): SlavePduResult {
+  const functionCode = FunctionCode.Diagnostics;
+  const diag = context.diagnostics ?? createSlaveDiagnostics();
+  if (data.length < 4) return exceptionOrBroadcast(functionCode, ExceptionCode.IllegalDataValue, context.isBroadcast);
+  const sub = bytesToUint16(data, 0);
+  const word = bytesToUint16(data, 2);
+  const reply = (value: number, summary: string): SlavePduResult =>
+    context.isBroadcast
+      ? { kind: "broadcast", summary: `Broadcast ${summary}` }
+      : { kind: "response", pdu: Uint8Array.of(functionCode, ...uint16ToBytes(sub), ...uint16ToBytes(value & 0xffff)), summary };
+
+  switch (sub) {
+    case 0x00:
+      return context.isBroadcast
+        ? { kind: "broadcast", summary: "Broadcast Diagnostics eco" }
+        : { kind: "response", pdu: Uint8Array.of(functionCode, ...data), summary: "Diagnostics: eco" };
+    case 0x01:
+      diag.listenOnly = false;
+      if (word === 0xff00) diag.events = [];
+      resetCounters(diag);
+      return reply(word, "Diagnostics: reinicio de comunicaciones");
+    case 0x02:
+      return reply(diag.diagnosticRegister, "Diagnostics: registro de diagnóstico");
+    case 0x03:
+      return reply(word, "Diagnostics: delimitador ASCII");
+    case 0x04:
+      diag.listenOnly = true;
+      return { kind: "broadcast", summary: "Diagnostics: modo solo escucha (no responde)" };
+    case 0x0a:
+      resetCounters(diag);
+      diag.diagnosticRegister = 0;
+      return reply(word, "Diagnostics: contadores a cero");
+    case 0x0b:
+      return reply(diag.busMessages, "Diagnostics: mensajes en el bus");
+    case 0x0c:
+      return reply(diag.busCommErrors, "Diagnostics: errores de comunicación (CRC)");
+    case 0x0d:
+      return reply(diag.busExceptions, "Diagnostics: excepciones");
+    case 0x0e:
+      return reply(diag.serverMessages, "Diagnostics: mensajes para este equipo");
+    case 0x0f:
+      return reply(diag.noResponse, "Diagnostics: sin respuesta");
+    case 0x10:
+      return reply(diag.nak, "Diagnostics: NAK");
+    case 0x11:
+      return reply(diag.busy, "Diagnostics: ocupado");
+    case 0x12:
+      return reply(diag.overrun, "Diagnostics: desbordes de caracteres");
+    case 0x14:
+      diag.overrun = 0;
+      return reply(word, "Diagnostics: desbordes a cero");
+    default:
+      return exceptionOrBroadcast(functionCode, ExceptionCode.IllegalFunction, context.isBroadcast);
+  }
+}
+
+function resetCounters(diag: SlaveDiagnostics): void {
+  diag.busMessages = 0;
+  diag.busCommErrors = 0;
+  diag.busExceptions = 0;
+  diag.serverMessages = 0;
+  diag.noResponse = 0;
+  diag.nak = 0;
+  diag.busy = 0;
+  diag.overrun = 0;
+  diag.eventCount = 0;
+}
+
+function commEventCounter(data: Uint8Array, context: SlavePduContext): SlavePduResult {
+  if (data.length !== 0) return exceptionOrBroadcast(FunctionCode.GetCommEventCounter, ExceptionCode.IllegalDataValue, false);
+  const diag = context.diagnostics ?? createSlaveDiagnostics();
+  return {
+    kind: "response",
+    pdu: Uint8Array.of(FunctionCode.GetCommEventCounter, 0x00, 0x00, ...uint16ToBytes(diag.eventCount & 0xffff)),
+    summary: `Get Comm Event Counter = ${diag.eventCount}`
+  };
+}
+
+function commEventLog(data: Uint8Array, context: SlavePduContext): SlavePduResult {
+  if (data.length !== 0) return exceptionOrBroadcast(FunctionCode.GetCommEventLog, ExceptionCode.IllegalDataValue, false);
+  const diag = context.diagnostics ?? createSlaveDiagnostics();
+  const events = diag.events.slice(0, 64);
+  const body = [0x00, 0x00, ...uint16ToBytes(diag.eventCount & 0xffff), ...uint16ToBytes(diag.busMessages & 0xffff), ...events];
+  return {
+    kind: "response",
+    pdu: Uint8Array.from([FunctionCode.GetCommEventLog, body.length, ...body]),
+    summary: `Get Comm Event Log (${events.length} eventos)`
+  };
+}
+
+function fileOf(model: SlaveDataModel, file: number): number[] {
+  model.files ??= new Map();
+  let records = model.files.get(file);
+  if (!records) {
+    records = Array.from({ length: FILE_RECORDS }, () => 0);
+    model.files.set(file, records);
+  }
+  return records;
+}
+
+function readFileRecord(data: Uint8Array, model: SlaveDataModel): SlavePduResult {
+  const functionCode = FunctionCode.ReadFileRecord;
+  const byteCount = data[0];
+  if (data.length < 1 || byteCount < 7 || byteCount > 0xf5 || byteCount % 7 !== 0 || data.length !== 1 + byteCount) {
+    return exceptionOrBroadcast(functionCode, ExceptionCode.IllegalDataValue, false);
+  }
+  const parts: number[] = [];
+  for (let offset = 1; offset < data.length; offset += 7) {
+    if (data[offset] !== 6) return exceptionOrBroadcast(functionCode, ExceptionCode.IllegalDataAddress, false);
+    const file = bytesToUint16(data, offset + 1);
+    const record = bytesToUint16(data, offset + 3);
+    const length = bytesToUint16(data, offset + 5);
+    if (file < 1 || record > 9999 || length < 1 || record + length > FILE_RECORDS) return exceptionOrBroadcast(functionCode, ExceptionCode.IllegalDataAddress, false);
+    const values = fileOf(model, file).slice(record, record + length);
+    parts.push(1 + length * 2, 6, ...values.flatMap((value) => uint16ToBytes(value)));
+  }
+  if (parts.length > 251) return exceptionOrBroadcast(functionCode, ExceptionCode.IllegalDataValue, false);
+  return { kind: "response", pdu: Uint8Array.from([functionCode, parts.length, ...parts]), summary: `Read File Record (${byteCount / 7} sub-peticiones)` };
+}
+
+function writeFileRecord(pdu: Uint8Array, data: Uint8Array, model: SlaveDataModel, isBroadcast: boolean): SlavePduResult {
+  const functionCode = FunctionCode.WriteFileRecord;
+  const byteCount = data[0];
+  if (data.length < 1 || data.length !== 1 + byteCount || byteCount < 9) return exceptionOrBroadcast(functionCode, ExceptionCode.IllegalDataValue, isBroadcast);
+  const writes: Array<{ records: number[]; record: number; values: number[] }> = [];
+  let offset = 1;
+  while (offset < data.length) {
+    if (data.length < offset + 7 || data[offset] !== 6) return exceptionOrBroadcast(functionCode, ExceptionCode.IllegalDataAddress, isBroadcast);
+    const file = bytesToUint16(data, offset + 1);
+    const record = bytesToUint16(data, offset + 3);
+    const length = bytesToUint16(data, offset + 5);
+    if (file < 1 || record > 9999 || length < 1 || record + length > FILE_RECORDS) return exceptionOrBroadcast(functionCode, ExceptionCode.IllegalDataAddress, isBroadcast);
+    if (data.length < offset + 7 + length * 2) return exceptionOrBroadcast(functionCode, ExceptionCode.IllegalDataValue, isBroadcast);
+    const values = Array.from({ length }, (_, index) => bytesToUint16(data, offset + 7 + index * 2));
+    writes.push({ records: fileOf(model, file), record, values });
+    offset += 7 + length * 2;
+  }
+  // Validate everything before writing anything.
+  writes.forEach(({ records, record, values }) => values.forEach((value, index) => { records[record + index] = value; }));
+  return writeResult(pdu, isBroadcast, `Write File Record (${writes.length} sub-peticiones)`);
+}
+
+/** FC24: the register at the pointer holds the queue count (0..31); the queue follows it. */
+function readFifoQueue(data: Uint8Array, model: SlaveDataModel): SlavePduResult {
+  const functionCode = FunctionCode.ReadFifoQueue;
+  if (data.length !== 2) return exceptionOrBroadcast(functionCode, ExceptionCode.IllegalDataValue, false);
+  const pointer = bytesToUint16(data, 0);
+  const registers = model.holdingRegisters;
+  if (pointer >= registers.length) return exceptionOrBroadcast(functionCode, ExceptionCode.IllegalDataAddress, false);
+  const count = registers[pointer];
+  if (count > FIFO_MAX) return exceptionOrBroadcast(functionCode, ExceptionCode.IllegalDataValue, false);
+  if (pointer + count >= registers.length) return exceptionOrBroadcast(functionCode, ExceptionCode.IllegalDataAddress, false);
+  const values = registers.slice(pointer + 1, pointer + 1 + count);
+  const bytes = values.flatMap((value) => uint16ToBytes(value));
+  return {
+    kind: "response",
+    pdu: Uint8Array.from([functionCode, ...uint16ToBytes(bytes.length + 2), ...uint16ToBytes(count), ...bytes]),
+    summary: `Read FIFO Queue ${pointer} (${count} valores)`
+  };
 }

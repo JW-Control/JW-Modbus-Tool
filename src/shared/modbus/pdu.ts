@@ -17,7 +17,38 @@ export type ModbusRequest =
   | { fc: 17 }
   | { fc: 22; address: number; andMask: number; orMask: number }
   | { fc: 23; readStartAddress: number; readQuantity: number; writeStartAddress: number; values: number[] }
-  | { fc: 43; readDeviceIdCode: 1 | 2 | 3 | 4; objectId: number };
+  | { fc: 43; readDeviceIdCode: 1 | 2 | 3 | 4; objectId: number }
+  | { fc: 7 }
+  | { fc: 8; subFunction: number; data: number[] }
+  | { fc: 11 }
+  | { fc: 12 }
+  | { fc: 20; records: FileRecordRef[] }
+  | { fc: 21; file: number; record: number; values: number[] }
+  | { fc: 24; pointerAddress: number };
+
+/** One sub-request of FC20: `length` registers from `record` of `file`. */
+export interface FileRecordRef {
+  file: number;
+  record: number;
+  length: number;
+}
+
+export interface DiagnosticReply {
+  subFunction: number;
+  data: number[];
+}
+
+export interface CommEventCounter {
+  /** 0xFFFF while the device is busy with a previous command. */
+  status: number;
+  eventCount: number;
+}
+
+export interface CommEventLog extends CommEventCounter {
+  messageCount: number;
+  /** Most recent first. */
+  events: number[];
+}
 
 export interface DeviceIdObject {
   id: number;
@@ -51,6 +82,14 @@ export interface ModbusResponse {
   registers?: number[];
   serverId?: ServerIdReport;
   deviceId?: DeviceIdentification;
+  exceptionStatus?: number;
+  diagnostic?: DiagnosticReply;
+  eventCounter?: CommEventCounter;
+  eventLog?: CommEventLog;
+  /** FC20: one list of registers per sub-request. */
+  fileRecords?: number[][];
+  /** FC24: queued registers, oldest first. */
+  fifo?: number[];
 }
 
 export const deviceIdObjectNames: Record<number, string> = {
@@ -143,6 +182,37 @@ export function encodeRequestPdu(request: ModbusRequest): Uint8Array {
         throw new RangeError("objectId must be an integer between 0 and 255");
       }
       return Uint8Array.of(43, MEI_READ_DEVICE_ID, request.readDeviceIdCode, request.objectId);
+    case 7:
+    case 11:
+    case 12:
+      return Uint8Array.of(request.fc);
+    case 8: {
+      assertRegister(request.subFunction);
+      if (request.data.length > 120) throw new RangeError("FC08: hasta 120 palabras de datos");
+      request.data.forEach(assertRegister);
+      return Uint8Array.from([8, ...uint16ToBytes(request.subFunction), ...request.data.flatMap((value) => uint16ToBytes(value))]);
+    }
+    case 20: {
+      if (request.records.length < 1 || request.records.length > 35) throw new RangeError("FC20: de 1 a 35 sub-peticiones");
+      const body = request.records.flatMap((ref) => {
+        assertFileRef(ref.file, ref.record);
+        assertCount(ref.length, 124, "record length");
+        return [6, ...uint16ToBytes(ref.file), ...uint16ToBytes(ref.record), ...uint16ToBytes(ref.length)];
+      });
+      const expectedReply = request.records.reduce((total, ref) => total + 2 + ref.length * 2, 0);
+      if (expectedReply > 251) throw new RangeError("FC20: la respuesta pasaría de 253 bytes; pide menos registros");
+      return Uint8Array.from([20, body.length, ...body]);
+    }
+    case 21: {
+      assertFileRef(request.file, request.record);
+      assertCount(request.values.length, 122, "record length");
+      request.values.forEach(assertRegister);
+      const body = [6, ...uint16ToBytes(request.file), ...uint16ToBytes(request.record), ...uint16ToBytes(request.values.length), ...request.values.flatMap((value) => uint16ToBytes(value))];
+      return Uint8Array.from([21, body.length, ...body]);
+    }
+    case 24:
+      assertAddress(request.pointerAddress, "pointerAddress");
+      return Uint8Array.of(24, ...uint16ToBytes(request.pointerAddress));
   }
 }
 
@@ -172,6 +242,18 @@ export function expectedRequestPduLength(pdu: Uint8Array): number | null {
       return pdu.length >= 10 ? 10 + pdu[9] : null;
     case 43:
       return 4;
+    case 7:
+    case 11:
+    case 12:
+      return 1;
+    case 8:
+      // Every sub-function in use carries one data word.
+      return 5;
+    case 20:
+    case 21:
+      return pdu.length >= 2 ? 2 + pdu[1] : null;
+    case 24:
+      return 3;
     default:
       return null;
   }
@@ -179,7 +261,7 @@ export function expectedRequestPduLength(pdu: Uint8Array): number | null {
 
 /** Function codes whose request length is known, so a framer can wait for the rest. */
 export function isKnownRequestFunction(functionCode: number): boolean {
-  return [1, 2, 3, 4, 5, 6, 15, 16, 17, 22, 23, 43].includes(functionCode);
+  return [1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 15, 16, 17, 20, 21, 22, 23, 24, 43].includes(functionCode);
 }
 
 // --------------------------------------------------------------- respuesta
@@ -209,6 +291,17 @@ export function expectedResponsePduLength(pdu: Uint8Array): number | null {
       return 5;
     case 22:
       return 7;
+    case 7:
+      return 2;
+    case 8:
+    case 11:
+      return 5;
+    case 12:
+    case 20:
+    case 21:
+      return pdu.length >= 2 ? 2 + pdu[1] : null;
+    case 24:
+      return pdu.length >= 3 ? 3 + ((pdu[1] << 8) | pdu[2]) : null;
     case 43: {
       // FC, MEI, code, conformity, more, next, count, then [id, len, value...]
       if (pdu.length < 7) return null;
@@ -286,6 +379,53 @@ export function decodeResponsePdu(request: ModbusRequest, pdu: Uint8Array): Modb
       return { functionCode: pdu[0], serverId: decodeServerId(pdu.slice(2)) };
     case 43:
       return { functionCode: pdu[0], deviceId: decodeDeviceId(pdu) };
+    case 7:
+      return { functionCode: 7, exceptionStatus: pdu[1] };
+    case 8: {
+      const subFunction = bytesToUint16(pdu, 1);
+      if (subFunction !== request.subFunction) throw new Error(`Respuesta a la subfunción ${subFunction}, se pidió ${request.subFunction}`);
+      return { functionCode: 8, diagnostic: { subFunction, data: [bytesToUint16(pdu, 3)] } };
+    }
+    case 11:
+      return { functionCode: 11, eventCounter: { status: bytesToUint16(pdu, 1), eventCount: bytesToUint16(pdu, 3) } };
+    case 12: {
+      if (pdu[1] < 6) throw new Error("FC12: respuesta demasiado corta");
+      return {
+        functionCode: 12,
+        eventLog: {
+          status: bytesToUint16(pdu, 2),
+          eventCount: bytesToUint16(pdu, 4),
+          messageCount: bytesToUint16(pdu, 6),
+          events: Array.from(pdu.slice(8))
+        }
+      };
+    }
+    case 20: {
+      const records: number[][] = [];
+      let offset = 2;
+      for (const ref of request.records) {
+        const length = pdu[offset];
+        if (pdu[offset + 1] !== 6) throw new Error("FC20: tipo de referencia distinto de 6");
+        if (length !== 1 + ref.length * 2) throw new Error(`FC20: se esperaban ${ref.length} registros del archivo ${ref.file}`);
+        const values: number[] = [];
+        for (let index = 0; index < ref.length; index += 1) values.push(bytesToUint16(pdu, offset + 2 + index * 2));
+        records.push(values);
+        offset += 1 + length;
+      }
+      if (offset !== pdu.length) throw new Error("FC20: sobran bytes en la respuesta");
+      return { functionCode: 20, fileRecords: records };
+    }
+    case 21: {
+      if (!sameBytes(pdu, encodeRequestPdu(request))) throw new Error("FC21: la respuesta no repite lo escrito");
+      return { functionCode: 21 };
+    }
+    case 24: {
+      const fifoCount = bytesToUint16(pdu, 3);
+      if (fifoCount > 31 || pdu.length !== 5 + fifoCount * 2) throw new Error("FC24: cantidad de la cola inválida");
+      const fifo: number[] = [];
+      for (let index = 0; index < fifoCount; index += 1) fifo.push(bytesToUint16(pdu, 5 + index * 2));
+      return { functionCode: 24, fifo };
+    }
   }
 }
 
@@ -353,6 +493,11 @@ function assertFits(start: number, quantity: number): void {
   if (start + quantity > 0x10000) {
     throw new RangeError("the range goes past address 65535");
   }
+}
+
+function assertFileRef(file: number, record: number): void {
+  if (!Number.isInteger(file) || file < 1 || file > 0xffff) throw new RangeError("El archivo debe estar entre 1 y 65535");
+  if (!Number.isInteger(record) || record < 0 || record > 9999) throw new RangeError("El registro debe estar entre 0 y 9999");
 }
 
 function assertRegister(value: number): void {

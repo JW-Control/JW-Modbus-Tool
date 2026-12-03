@@ -194,3 +194,4 @@
 .scaleEditor .scaleActions { display: flex; gap: 6px; }
 .scaleEditor .scaleActions button { min-height: 30px; }
 .scaleEditor small { flex-basis: 100%; }
+.fnWarn { margin-top: 8px; color: var(--orange); font-size: .85rem; }

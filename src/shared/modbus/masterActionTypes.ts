@@ -1,5 +1,5 @@
 import type { Framing } from "./adu.js";
-import type { DeviceIdentification, ModbusRequest, ServerIdReport } from "./pdu.js";
+import type { CommEventCounter, CommEventLog, DeviceIdentification, DiagnosticReply, ModbusRequest, ServerIdReport } from "./pdu.js";
 
 export interface ReadDiscreteInputsCommand {
   unitId: number;
@@ -98,6 +98,14 @@ export interface RtuMasterActionResult {
   };
   serverId?: ServerIdReport;
   deviceId?: DeviceIdentification;
+  exceptionStatus?: number;
+  diagnostic?: DiagnosticReply;
+  eventCounter?: CommEventCounter;
+  eventLog?: CommEventLog;
+  fileRecords?: number[][];
+  fifo?: number[];
+  /** Sent to unit id 0 on a serial line: no reply expected. */
+  broadcast?: boolean;
 }
 
 export interface ValidationStepResult {

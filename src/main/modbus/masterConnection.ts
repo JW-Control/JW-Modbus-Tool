@@ -120,6 +120,27 @@ export class MasterConnection {
   }
 
   /**
+   * Broadcast (unit id 0) on a serial line: nobody answers, so the request
+   * is sent and the line is left quiet for `turnaroundMs` (Modbus asks the
+   * master to wait before the next request). Returns the frame sent.
+   */
+  broadcastPdu(pdu: Uint8Array, turnaroundMs: number): Promise<{ framing: Framing; request: Uint8Array; elapsedMs: number }> {
+    return this.enqueue(async () => {
+      const framing = this.framing;
+      if (framing === "tcp") throw new Error("El broadcast (ID 0) es de las líneas serie; en Modbus TCP el unit id 0 no es broadcast");
+      const request = buildAdu(framing, 0, pdu);
+      const started = Date.now();
+      try {
+        await serialManager.transact(request, { timeoutMs: turnaroundMs, expectedResponseLength: () => null });
+      } catch (error) {
+        // Lo normal: nadie responde un broadcast.
+        if (!(error instanceof Error) || !/Timed out/.test(error.message)) throw error;
+      }
+      return { framing, request, elapsedMs: Date.now() - started };
+    });
+  }
+
+  /**
    * Sends bytes typed by the user: unit id + PDU when `addCheck` is on,
    * or the whole frame exactly as typed when it is off.
    */
