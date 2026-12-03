@@ -1992,3 +1992,8 @@ select { padding-right: 28px !important; }
 .tlsField { grid-template-columns: auto 1fr 34px !important; }
 .tlsField button { min-width: 34px; height: 32px; padding: 0; }
 .tlsVerify { font-size: 13px; color: #8b929e; }
+
+/* ES / EN */
+.languageToggle{display:flex;gap:4px;margin-bottom:9px}
+.languageToggle button{min-height:26px;flex:1;padding:0 8px;font-size:.78rem;color:var(--muted)}
+.languageToggle button.active{border-color:var(--cyan);background:#00bfff24;color:var(--text)}
