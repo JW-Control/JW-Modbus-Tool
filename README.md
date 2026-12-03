@@ -2,17 +2,19 @@
 
 JW Modbus Tool is a clean-room, MIT-licensed desktop tool by JW Control for
 Modbus testing, diagnostics, and demonstrations on Windows: Modbus RTU and
-ASCII over serial, Modbus TCP and RTU over TCP. The first target hardware
+ASCII over serial, Modbus TCP, UDP, Modbus/TCP Security (TLS) and RTU over
+TCP. Spanish and English interface. The first target hardware
 profile is JWPLC Basic Remote I/O.
 
-## Estado: 0.2.0 (sin publicar)
+## Estado: 0.3.0 (sin publicar)
 
 La app abre en "Modo sencillo", con siete vistas:
 
 - **Dispositivos**: conexión **Serie** (RTU o ASCII, puerto, formato serial,
-  eco del conversor) o **TCP / Ethernet** (IP, puerto, Modbus TCP o RTU
-  sobre TCP para pasarelas), timeout, numeración de direcciones, escaneo de
-  IDs y lectura rápida.
+  eco del conversor) o **TCP / Ethernet** (IP, puerto, red TCP, UDP o TLS
+  con certificados, Modbus TCP o RTU sobre TCP para pasarelas), timeout,
+  numeración de direcciones, escaneo de IDs en un rango libre y lectura
+  rápida.
 - **Sesiones**: guardar y abrir sesiones `.jwmodbus-session` (conexión,
   ventanas de lectura, dispositivos, historial de pruebas, notas y
   dispositivos virtuales).
@@ -20,16 +22,24 @@ La app abre en "Modo sencillo", con siete vistas:
 - **Registros**: varias ventanas de sondeo en paralelo (como Modbus Poll),
   cada una con su slave, función, bloque, intervalo y timeout. Formatos
   UInt16, Int16, Hex, Binario, Texto, UInt32, Int32, Float32, UInt64, Int64
-  y Float64 con orden de bytes ABCD, CDAB, BADC o DCBA, también por fila.
+  y Float64, BCD, Mod10000, UInt48 e Int48 con orden de bytes ABCD, CDAB,
+  BADC o DCBA, también por fila. Escalado a unidades y alarmas con color por
+  fila. Cada ventana usa la conexión principal o una propia (varios puertos a
+  la vez) y puede escribir sus valores en un Excel abierto (Windows).
   Doble clic en un valor para escribirlo (FC5/FC6, o FC15/FC16), alias por
   dirección, gráfica de varias direcciones y registro a CSV con fecha y hora.
 - **Funciones**: identificación del equipo (FC43/14 y FC17), escritura con
-  máscara (FC22), lectura y escritura en una petición (FC23) y trama escrita
-  a mano en hexadecimal, con o sin CRC, LRC o cabecera MBAP.
-- **Tráfico Modbus**: monitor de peticiones y respuestas.
+  máscara (FC22), lectura y escritura en una petición (FC23), FC07, FC08
+  (diagnóstico), FC11, FC12, FC20, FC21, FC24, broadcast (ID 0), trama
+  escrita a mano en hexadecimal (con o sin CRC, LRC o cabecera MBAP) y
+  decodificador de tramas pegadas.
+- **Tráfico Modbus**: monitor de peticiones y respuestas; clic en una fila
+  para decodificar su trama y registro a un archivo .txt.
 - **Simulador**: el PC responde como uno o varios slaves virtuales por un
   COM (RTU o ASCII) y por un servidor Modbus TCP (MBAP o RTU sobre TCP), con
-  plantilla JWPLC Basic Remote I/O y fallas configurables. El master de la
+  plantilla JWPLC Basic Remote I/O, valores automáticos (rampa, seno,
+  aleatorio, alternar, copia) y fallas configurables (también trama
+  cortada, unit ID equivocado y byte count erróneo). El master de la
   app también lo alcanza en memoria por el puerto "Simulador interno (sin
   COM)". Guía: `docs/GUIA_USO_SIMULADOR.md`; notas técnicas:
   `docs/SLAVE_SIMULATOR.md`; hoja de ruta: `docs/HOJA_DE_RUTA_SIMULADOR.md`.
