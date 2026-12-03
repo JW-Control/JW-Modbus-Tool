@@ -2,7 +2,7 @@ import { BrowserWindow, clipboard, dialog, ipcMain, app } from "electron";
 import type { OpenDialogOptions, SaveDialogOptions } from "electron";
 import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { masterConnection } from "./modbus/masterConnection.js";
+import { masterConnection, masterConnections } from "./modbus/masterConnection.js";
 import {
   executeModbusRequest,
   sendRawFrame,
@@ -123,11 +123,30 @@ export function registerIpcHandlers(): void {
       if (config?.transport !== "tcp" && simulatorPath && samePortPath(simulatorPath, config?.path)) {
         throw new Error(`${simulatorPath} está ocupado por el simulador slave. Usa otro puerto para el master.`);
       }
+      const windowPort = masterConnections.list().find((item) => item.id !== "main" && item.state.connected && item.state.config?.transport !== "tcp" && samePortPath(item.state.config?.path ?? "", config?.path));
+      if (config?.transport !== "tcp" && windowPort) {
+        throw new Error(`${config.path} está abierto por una ventana de sondeo con conexión propia. Desconéctala o elige otro puerto.`);
+      }
       return masterConnection.open(config);
     })
   );
   ipcMain.handle("serial:close", async () => toSerialResult(() => masterConnection.close()));
   serialManager.setInternalEndpoint(slaveSimulator.internalEndpoint());
+  masterConnections.setInternalEndpoint(slaveSimulator.internalEndpoint());
+  ipcMain.handle("connections:open", async (_event, request: { id: string; config: SerialPortConfig }) =>
+    toSerialResult(async () => {
+      const simulatorPath = slaveSimulator.getState().config?.path;
+      if (request?.config?.transport !== "tcp" && simulatorPath && samePortPath(simulatorPath, request?.config?.path)) {
+        throw new Error(`${simulatorPath} está ocupado por el simulador slave. Usa otro puerto.`);
+      }
+      return masterConnections.open(String(request?.id ?? ""), request?.config);
+    })
+  );
+  ipcMain.handle("connections:close", async (_event, id: string) => toSerialResult(async () => {
+    await masterConnections.close(String(id ?? ""));
+    return { connected: false };
+  }));
+  ipcMain.handle("connections:list", async () => toSerialResult(async () => masterConnections.list()));
   slaveSimulator.onEvent((event) => {
     for (const window of BrowserWindow.getAllWindows()) {
       window.webContents.send("slave:event", event);
@@ -136,9 +155,10 @@ export function registerIpcHandlers(): void {
   ipcMain.handle("slave:getState", async () => toSerialResult(async () => slaveSimulator.getState()));
   ipcMain.handle("slave:start", async (_event, config: SerialPortConfig) =>
     toSerialResult(async () => {
-      const master = masterConnection.getState();
-      if (master.connected && master.config?.transport !== "tcp" && master.config && samePortPath(master.config.path, config?.path)) {
-        throw new Error(`${master.config.path} está abierto como master. Desconéctalo o elige otro puerto para el simulador.`);
+      for (const { state: master } of masterConnections.list()) {
+        if (master.connected && master.config?.transport !== "tcp" && master.config && samePortPath(master.config.path, config?.path)) {
+          throw new Error(`${master.config.path} está abierto como master. Desconéctalo o elige otro puerto para el simulador.`);
+        }
       }
       return slaveSimulator.start(config);
     })

@@ -18,6 +18,11 @@ contextBridge.exposeInMainWorld("jwModbus", {
     open: (config: unknown) => ipcRenderer.invoke("serial:open", config),
     close: () => ipcRenderer.invoke("serial:close")
   },
+  connections: {
+    open: (request: unknown) => ipcRenderer.invoke("connections:open", request),
+    close: (id: unknown) => ipcRenderer.invoke("connections:close", id),
+    list: () => ipcRenderer.invoke("connections:list")
+  },
   modbus: {
     readCoils: (command: unknown) => ipcRenderer.invoke("modbus:readCoils", command),
     readDiscreteInputs: (command: unknown) => ipcRenderer.invoke("modbus:readDiscreteInputs", command),

@@ -62,6 +62,8 @@ export interface ModbusCommand {
   unitId: number;
   request: ModbusRequest;
   timeoutMs?: number;
+  /** Poll window with its own connection; omitted = the main connection. */
+  connectionId?: string;
 }
 
 /** A frame typed by the user, for `modbus:sendRaw`. */

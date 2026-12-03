@@ -19,7 +19,7 @@ import {
   type WriteSingleCoilCommand,
   type WriteSingleRegisterCommand
 } from "../../shared/modbus/masterActionTypes.js";
-import { masterConnection, type MasterTransaction } from "./masterConnection.js";
+import { masterConnection, masterConnections, type MasterTransaction } from "./masterConnection.js";
 
 const defaultTimeoutMs = 1000;
 
@@ -34,6 +34,7 @@ export const BROADCAST_TURNAROUND_MS = 150;
 
 export async function executeModbusRequest(command: ModbusCommand): Promise<RtuMasterActionResult> {
   const pdu = encodeRequestPdu(command.request);
+  const masterConnection = masterConnections.get(command.connectionId);
 
   if (command.unitId === 0 && masterConnection.framing !== "tcp") {
     if (!BROADCAST_FUNCTIONS.has(command.request.fc)) {

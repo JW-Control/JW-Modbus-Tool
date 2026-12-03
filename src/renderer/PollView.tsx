@@ -2,10 +2,12 @@
 // slave, función, bloque, intervalo y formato de datos. Doble clic en un
 // valor para escribirlo; casilla de gráfica para trazarlo; registro a CSV.
 import { Fragment, useEffect, useMemo, useState, useSyncExternalStore, type KeyboardEvent } from "react";
-import { Bell, CircleDot, FileDown, Info, Pause, Play, Plus, RefreshCw, SlidersHorizontal, Square, Trash2 } from "lucide-react";
+import { Bell, CircleDot, FileDown, Info, Link2, Pause, Play, Plug, Plus, RefreshCw, SlidersHorizontal, Square, Trash2, Unplug } from "lucide-react";
+import { INTERNAL_SIMULATOR_PATH, type SerialPortConfig, type SerialPortDescriptor } from "../shared/serial/types.js";
 import {
   MIN_POLL_INTERVAL_MS,
   isBitFunction,
+  linkLabel,
   pollEngine,
   pollFunctionLabels,
   pollRows,
@@ -68,7 +70,7 @@ export function PollView(props: {
         <p><Info size={15} />Direcciones en {addressModeLabels[props.addressMode].toLowerCase()}. Doble clic en un valor para escribirlo.</p>
         <div className="pollHeaderActions">
           <button className="ghost" onClick={addWindow}><Plus size={15} />Nueva ventana</button>
-          <button onClick={() => windows.forEach((window) => pollEngine.start(window.def.id))} disabled={!props.connected || windows.length === 0}><Play size={15} />Iniciar todas</button>
+          <button onClick={() => windows.forEach((window) => { if (props.connected || window.def.link) pollEngine.start(window.def.id); })} disabled={windows.length === 0 || (!props.connected && !windows.some((window) => window.def.link))}><Play size={15} />Iniciar todas</button>
           <button onClick={() => pollEngine.stopAll()} disabled={runningCount === 0}><Square size={14} />Detener todas</button>
         </div>
       </header>
@@ -85,6 +87,7 @@ export function PollView(props: {
             <span className="pollListText">
               <strong>{window.def.name}</strong>
               <small>ID {window.def.unitId} · FC0{window.def.fc} · {toDisplayAddress(props.addressMode, window.def.fc, window.def.start)} ×{window.def.quantity}</small>
+              {window.def.link ? <small className={`pollLinkTag ${window.rt.linkConnected ? "on" : ""}`}><Link2 size={11} />{linkLabel(window.def.link)}</small> : null}
             </span>
             {window.rt.running ? <RefreshCw size={14} className="spin" /> : null}
             {window.rt.logPath ? <CircleDot size={14} className="recording" /> : null}
@@ -176,10 +179,11 @@ function PollWindow({ window, addressMode, connected, onMessage }: { window: Pol
   }
 
   const bits = isBitFunction(def.fc);
+  const canRead = def.link ? true : connected;
   const success = rt.reads > 0 ? Math.round((rt.ok / rt.reads) * 100) : null;
 
   return (
-    <section className="pollMain">
+    <section className={`pollMain ${def.link ? "hasLink" : ""}`}>
       <div className="pollConfig card">
         <label className="pf name"><span>Nombre</span><input value={def.name} onChange={(event) => update({ name: event.target.value })} /></label>
         <label className="pf"><span>Slave ID</span><input type="number" min={0} max={255} value={def.unitId} onChange={(event) => update({ unitId: Number(event.target.value) })} /></label>
@@ -200,16 +204,23 @@ function PollWindow({ window, addressMode, connected, onMessage }: { window: Pol
             {registerFormats.map((format) => <option key={format} value={format}>{registerFormatLabels[format]}</option>)}
           </select>
         </label>
+        <label className="pf wide" title="Cada ventana puede tener su propio puerto COM o IP, para sondear varias redes a la vez">
+          <span>Conexión</span>
+          <select value={def.link ? "own" : "main"} onChange={(event) => update({ link: event.target.value === "own" ? defaultLink() : null })}>
+            <option value="main">Principal (Dispositivos)</option>
+            <option value="own">Propia de esta ventana</option>
+          </select>
+        </label>
         <label className="pf wide"><span>Orden de bytes</span>
           <select value={def.byteOrder} disabled={bits} onChange={(event) => update({ byteOrder: event.target.value as ByteOrder })}>
             {byteOrders.map((order) => <option key={order} value={order}>{byteOrderLabels[order]}</option>)}
           </select>
         </label>
         <div className="pollActions">
-          <button onClick={() => void pollEngine.readOnce(def.id)} disabled={!connected || rt.reading}><RefreshCw size={15} />Leer una vez</button>
+          <button onClick={() => void pollEngine.readOnce(def.id)} disabled={!canRead || rt.reading}><RefreshCw size={15} />Leer una vez</button>
           {rt.running
             ? <button className="danger-btn" onClick={() => pollEngine.stop(def.id)}><Pause size={15} />Detener</button>
-            : <button className="primary" onClick={() => pollEngine.start(def.id)} disabled={!connected}><Play size={15} />Sondear</button>}
+            : <button className="primary" onClick={() => pollEngine.start(def.id)} disabled={!canRead}><Play size={15} />Sondear</button>}
           <button className={rt.logPath ? "recordingBtn" : ""} onClick={() => void toggleLog()}><FileDown size={15} />{rt.logPath ? "Detener CSV" : "Registrar CSV"}</button>
           <label className="inlineCheck" title={bits ? "Escribe con FC15 en vez de FC5" : "Escribe con FC16 aunque sea un solo registro"}>
             <input type="checkbox" checked={forceMultiple} onChange={(event) => setForceMultiple(event.target.checked)} />
@@ -218,6 +229,8 @@ function PollWindow({ window, addressMode, connected, onMessage }: { window: Pol
           <button className="ghost iconOnly" title="Eliminar ventana" onClick={() => pollEngine.remove(def.id)}><Trash2 size={15} /></button>
         </div>
       </div>
+
+      {def.link ? <LinkEditor windowId={def.id} link={def.link} connected={rt.linkConnected} running={rt.running} onChange={(link) => update({ link })} onMessage={onMessage} /> : null}
 
       <div className={`pollStatus ${statusTone(window)}`}>
         <span className={`pollDot ${statusTone(window)}`} />
@@ -270,6 +283,107 @@ function PollWindow({ window, addressMode, connected, onMessage }: { window: Pol
 
       <PollChart window={window} addressMode={addressMode} />
     </section>
+  );
+}
+
+function defaultLink(): SerialPortConfig {
+  return { path: "", baudRate: 9600, dataBits: 8, parity: "none", stopBits: 1, transport: "serial", framing: "rtu" };
+}
+
+function LinkEditor({ windowId, link, connected, running, onChange, onMessage }: {
+  windowId: string;
+  link: SerialPortConfig;
+  connected: boolean;
+  running: boolean;
+  onChange: (link: SerialPortConfig) => void;
+  onMessage: (text: string) => void;
+}) {
+  const [ports, setPorts] = useState<SerialPortDescriptor[]>([]);
+  const [busy, setBusy] = useState(false);
+  const tcp = link.transport === "tcp";
+
+  async function refresh() {
+    const result = await globalThis.window?.jwModbus?.serial.listPorts();
+    if (result?.ok) setPorts(result.value);
+  }
+
+  useEffect(() => { void refresh(); }, []);
+
+  async function toggle() {
+    setBusy(true);
+    if (connected) await pollEngine.disconnectLink(windowId);
+    else {
+      const error = await pollEngine.connectLink(windowId);
+      onMessage(error ?? `Ventana conectada a ${linkLabel(link)}.`);
+    }
+    setBusy(false);
+  }
+
+  const set = (patch: Partial<SerialPortConfig>) => onChange({ ...link, ...patch });
+  const portOptions = [...ports.map((port) => port.path), INTERNAL_SIMULATOR_PATH];
+  if (link.path && !portOptions.includes(link.path)) portOptions.unshift(link.path);
+
+  return (
+    <div className={`pollLink card ${connected ? "on" : ""}`}>
+      <strong><Link2 size={15} />Conexión de esta ventana</strong>
+      <label className="pf"><span>Tipo</span>
+        <select value={tcp ? "tcp" : "serial"} disabled={connected} onChange={(event) => onChange(event.target.value === "tcp"
+          ? { path: "", baudRate: 0, transport: "tcp", host: "", tcpPort: 502, tcpFraming: "mbap", netProtocol: "tcp" }
+          : defaultLink())}>
+          <option value="serial">Serie</option>
+          <option value="tcp">Red (TCP/UDP)</option>
+        </select>
+      </label>
+      {tcp ? (
+        <>
+          <label className="pf wide"><span>IP o equipo</span><input value={link.host ?? ""} placeholder="192.168.1.10" disabled={connected} onChange={(event) => set({ host: event.target.value })} /></label>
+          <label className="pf"><span>Puerto</span><input type="number" min={1} max={65535} value={link.tcpPort ?? 502} disabled={connected} onChange={(event) => set({ tcpPort: Number(event.target.value) })} /></label>
+          <label className="pf"><span>Red</span>
+            <select value={link.netProtocol === "udp" ? "udp" : "tcp"} disabled={connected} onChange={(event) => set({ netProtocol: event.target.value === "udp" ? "udp" : "tcp" })}>
+              <option value="tcp">TCP</option>
+              <option value="udp">UDP</option>
+            </select>
+          </label>
+          <label className="pf wide"><span>Protocolo</span>
+            <select value={link.tcpFraming ?? "mbap"} disabled={connected} onChange={(event) => set({ tcpFraming: event.target.value === "rtu" ? "rtu" : "mbap" })}>
+              <option value="mbap">Modbus (MBAP)</option>
+              <option value="rtu">RTU encapsulado</option>
+            </select>
+          </label>
+        </>
+      ) : (
+        <>
+          <label className="pf wide"><span>Puerto</span>
+            <select value={link.path} disabled={connected} onFocus={() => void refresh()} onChange={(event) => set({ path: event.target.value })}>
+              <option value="">Elige un puerto</option>
+              {portOptions.map((path) => <option key={path} value={path}>{path === INTERNAL_SIMULATOR_PATH ? "Simulador interno" : path}</option>)}
+            </select>
+          </label>
+          <label className="pf"><span>Protocolo</span>
+            <select value={link.framing ?? "rtu"} disabled={connected} onChange={(event) => set({ framing: event.target.value === "ascii" ? "ascii" : "rtu" })}>
+              <option value="rtu">RTU</option>
+              <option value="ascii">ASCII</option>
+            </select>
+          </label>
+          <label className="pf"><span>Baudios</span>
+            <select value={link.baudRate} disabled={connected} onChange={(event) => set({ baudRate: Number(event.target.value) })}>
+              {[1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200].map((baud) => <option key={baud} value={baud}>{baud}</option>)}
+            </select>
+          </label>
+          <label className="pf"><span>Formato</span>
+            <select value={`${link.dataBits ?? 8}${(link.parity ?? "none")[0].toUpperCase()}${link.stopBits ?? 1}`} disabled={connected} onChange={(event) => {
+              const [data, parity, stop] = event.target.value.split("");
+              set({ dataBits: data === "7" ? 7 : 8, parity: parity === "E" ? "even" : parity === "O" ? "odd" : "none", stopBits: stop === "2" ? 2 : 1 });
+            }}>
+              {["8N1", "8N2", "8E1", "8O1", "7E1", "7O1", "7N2"].map((format) => <option key={format} value={format}>{format}</option>)}
+            </select>
+          </label>
+        </>
+      )}
+      <button className={connected ? "danger-btn" : "primary"} disabled={busy || (connected && running)} title={connected && running ? "Detén el sondeo para desconectar" : undefined} onClick={() => void toggle()}>
+        {connected ? <><Unplug size={15} />Desconectar</> : <><Plug size={15} />Conectar</>}
+      </button>
+    </div>
   );
 }
 

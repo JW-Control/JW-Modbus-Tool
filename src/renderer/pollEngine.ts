@@ -11,7 +11,7 @@ import {
   type ByteOrder,
   type RegisterFormat
 } from "../shared/modbus/dataFormats.js";
-import type { SerialOperationResult } from "../shared/serial/types.js";
+import type { SerialConnectionState, SerialOperationResult, SerialPortConfig } from "../shared/serial/types.js";
 import { toDisplayAddress, type AddressMode, type TableFn } from "./addressing.js";
 import { alarmOf, bitAlarmOf, formatScaled, isNeutralScale, sanitizeRowScale, scaleValue, unscaleValue, type RowAlarm, type RowScale } from "./rowScaling.js";
 
@@ -37,6 +37,8 @@ export interface PollDefinition {
   rowScales: Record<number, RowScale>;
   /** Protocol addresses drawn on the chart. */
   charted: number[];
+  /** Own port or IP for this window; null = the main connection of Dispositivos. */
+  link: SerialPortConfig | null;
 }
 
 export interface PollRuntime {
@@ -53,6 +55,8 @@ export interface PollRuntime {
   timeouts: number;
   logPath: string | null;
   logRows: number;
+  /** The window's own connection is open. */
+  linkConnected: boolean;
 }
 
 export interface PollWindowState {
@@ -97,6 +101,22 @@ export interface PollActionEvent {
 
 export type ExecuteFn = (command: ModbusCommand) => Promise<SerialOperationResult<RtuMasterActionResult>>;
 
+export interface ConnectionBackend {
+  open(request: { id: string; config: SerialPortConfig }): Promise<SerialOperationResult<SerialConnectionState>>;
+  close(id: string): Promise<SerialOperationResult<{ connected: boolean }>>;
+}
+
+/** Short text for a window's own connection: "COM3 9600" or "TCP 192.168.1.10:502". */
+export function linkLabel(link: SerialPortConfig | null): string {
+  if (!link) return "Conexión principal";
+  if (link.transport === "tcp") {
+    const net = link.netProtocol === "udp" ? "UDP" : link.netProtocol === "tls" ? "TLS" : "TCP";
+    return `${net}${link.tcpFraming === "rtu" ? " (RTU)" : ""} ${link.host ?? "?"}:${link.tcpPort ?? 502}`;
+  }
+  if (link.path === "INTERNO") return `Simulador interno${link.framing === "ascii" ? " ASCII" : ""}`;
+  return `${link.path || "sin puerto"} ${link.framing === "ascii" ? "ASCII " : ""}${link.baudRate}`;
+}
+
 export interface LogFiles {
   saveText(request: { text: string; defaultFileName: string; filters?: Array<{ name: string; extensions: string[] }>; title?: string }): Promise<SerialOperationResult<{ canceled: boolean; filePath?: string }>>;
   appendText(request: { filePath: string; text: string }): Promise<SerialOperationResult<{ bytesWritten: number }>>;
@@ -129,7 +149,8 @@ export function defaultPollDefinition(id: string, unitId = 1): PollDefinition {
     rowFormats: {},
     aliases: {},
     rowScales: {},
-    charted: []
+    charted: [],
+    link: null
   };
 }
 
@@ -147,7 +168,8 @@ function idleRuntime(): PollRuntime {
     errors: 0,
     timeouts: 0,
     logPath: null,
-    logRows: 0
+    logRows: 0,
+    linkConnected: false
   };
 }
 
@@ -234,12 +256,35 @@ export class PollEngine {
   constructor(
     private execute: ExecuteFn | null,
     private files: LogFiles | null,
-    private addressMode: () => AddressMode = () => "jw"
+    private addressMode: () => AddressMode = () => "jw",
+    private connections: ConnectionBackend | null = null
   ) {}
 
-  setBackend(execute: ExecuteFn | null, files: LogFiles | null): void {
+  setBackend(execute: ExecuteFn | null, files: LogFiles | null, connections: ConnectionBackend | null = null): void {
     this.execute = execute;
     this.files = files;
+    this.connections = connections;
+  }
+
+  /** Opens the window's own port or IP. Returns an error message, or null when connected. */
+  async connectLink(id: string): Promise<string | null> {
+    const window = this.windows.get(id);
+    if (!window?.def.link) return "Esta ventana usa la conexión principal";
+    if (!this.connections) return "Abre la app de escritorio para conectar";
+    const result = await this.connections.open({ id, config: window.def.link });
+    if (!result.ok) {
+      this.setRuntime(id, { linkConnected: false, status: "error", message: result.error });
+      return result.error;
+    }
+    this.setRuntime(id, { linkConnected: true, status: "idle", message: `Conectada a ${linkLabel(window.def.link)}` });
+    return null;
+  }
+
+  async disconnectLink(id: string): Promise<void> {
+    this.stop(id);
+    if (!this.windows.get(id)?.rt.linkConnected) return;
+    await this.connections?.close(id);
+    if (this.windows.has(id)) this.setRuntime(id, { linkConnected: false, message: "Conexión propia cerrada" });
   }
 
   setAddressModeSource(source: () => AddressMode): void {
@@ -276,6 +321,10 @@ export class PollEngine {
     const current = this.windows.get(id);
     if (!current) return;
     const def = sanitize({ ...current.def, ...patch });
+    if ("link" in patch && current.rt.linkConnected && JSON.stringify(def.link) !== JSON.stringify(current.def.link)) {
+      // Another port or IP: the open one no longer belongs to this window.
+      void this.disconnectLink(id);
+    }
     const layoutChanged = def.fc !== current.def.fc || def.start !== current.def.start || def.quantity !== current.def.quantity || def.unitId !== current.def.unitId;
     this.windows.set(id, { def, rt: layoutChanged ? { ...current.rt, values: null, status: "idle", message: "Cambió el bloque: se lee de nuevo" } : current.rt });
     if (layoutChanged) this.history.delete(id);
@@ -284,6 +333,7 @@ export class PollEngine {
 
   remove(id: string): void {
     this.stop(id);
+    if (this.windows.get(id)?.rt.linkConnected) void this.connections?.close(id);
     void this.stopLog(id);
     this.windows.delete(id);
     this.history.delete(id);
@@ -312,6 +362,14 @@ export class PollEngine {
     const window = this.windows.get(id);
     if (!window || window.rt.running) return;
     this.setRuntime(id, { running: true });
+    if (window.def.link && !window.rt.linkConnected) {
+      // Own connection: open it first, then poll.
+      void this.connectLink(id).then((error) => {
+        if (error) this.setRuntime(id, { running: false });
+        else void this.tick(id);
+      });
+      return;
+    }
     void this.tick(id);
   }
 
@@ -360,7 +418,7 @@ export class PollEngine {
     }
 
     const at = new Date();
-    const result = await this.execute({ unitId: def.unitId, request, timeoutMs: def.timeoutMs });
+    const result = await this.execute({ unitId: def.unitId, request, timeoutMs: def.timeoutMs, connectionId: def.link ? def.id : undefined });
     const outcome = classify(result);
     this.emitAction({ windowId: id, unitId: def.unitId, request, at, ok: outcome.status === "ok", status: outcome.status, error: result.ok ? undefined : result.error, action: result.ok ? result.value : undefined });
 
@@ -468,7 +526,11 @@ export class PollEngine {
     const request: ModbusRequest = { fc: def.fc, startAddress: def.start, quantity: def.quantity };
     this.setRuntime(id, { reading: true });
     const at = new Date();
-    const result = await this.execute({ unitId: def.unitId, request, timeoutMs: def.timeoutMs });
+    if (def.link && !window.rt.linkConnected) {
+      const error = await this.connectLink(id);
+      if (error) return;
+    }
+    const result = await this.execute({ unitId: def.unitId, request, timeoutMs: def.timeoutMs, connectionId: def.link ? def.id : undefined });
     const current = this.windows.get(id);
     if (!current) return;
     const outcome = classify(result);
@@ -567,7 +629,34 @@ function sanitize(def: PollDefinition): PollDefinition {
     rowFormats: { ...def.rowFormats },
     aliases: { ...def.aliases },
     rowScales: sanitizeRowScales(def.rowScales),
+    link: sanitizeLink(def.link),
     charted: [...new Set(def.charted)].filter((raw) => raw >= start && raw < start + quantity)
+  };
+}
+
+function sanitizeLink(link: SerialPortConfig | null | undefined): SerialPortConfig | null {
+  if (!link || typeof link !== "object") return null;
+  if (link.transport === "tcp") {
+    return {
+      path: "",
+      baudRate: 0,
+      transport: "tcp",
+      host: String(link.host ?? "").trim(),
+      tcpPort: clampInt(Number(link.tcpPort), 1, 65535, link.netProtocol === "tls" ? 802 : 502),
+      tcpFraming: link.tcpFraming === "rtu" ? "rtu" : "mbap",
+      netProtocol: link.netProtocol === "udp" || link.netProtocol === "tls" ? link.netProtocol : "tcp",
+      ...(link.netProtocol === "tls" && link.tls ? { tls: { ...link.tls } } : {})
+    };
+  }
+  return {
+    path: String(link.path ?? ""),
+    baudRate: clampInt(Number(link.baudRate), 300, 921600, 9600),
+    dataBits: link.dataBits === 7 ? 7 : 8,
+    parity: link.parity === "even" || link.parity === "odd" ? link.parity : "none",
+    stopBits: link.stopBits === 2 ? 2 : 1,
+    echo: link.echo ?? "auto",
+    transport: "serial",
+    framing: link.framing === "ascii" ? "ascii" : "rtu"
   };
 }
 
@@ -606,5 +695,7 @@ function localTimestamp(date: Date): string {
 
 export const pollEngine = new PollEngine(
   typeof window !== "undefined" && window.jwModbus ? (command) => window.jwModbus!.modbus.execute(command) : null,
-  typeof window !== "undefined" && window.jwModbus?.files ? window.jwModbus.files : null
+  typeof window !== "undefined" && window.jwModbus?.files ? window.jwModbus.files : null,
+  undefined,
+  typeof window !== "undefined" && window.jwModbus?.connections ? window.jwModbus.connections : null
 );

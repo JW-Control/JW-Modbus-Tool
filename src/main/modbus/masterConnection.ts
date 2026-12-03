@@ -11,7 +11,7 @@ import {
   type SerialConnectionState,
   type SerialPortConfig
 } from "../../shared/serial/types.js";
-import { serialManager } from "../serial/serialManager.js";
+import { SerialManager, serialManager } from "../serial/serialManager.js";
 import { readFileSync } from "node:fs";
 import { TcpMasterLink, type TlsClientOptions } from "../tcp/tcpMasterLink.js";
 
@@ -101,7 +101,7 @@ export class MasterConnection {
   private queue: Promise<unknown> = Promise.resolve();
   private nextTransactionId = 1;
 
-  constructor() {
+  constructor(private readonly serial: SerialManager = serialManager) {
     this.tcp.onClose((reason) => {
       this.tcpState = { connected: false, lastError: reason };
     });
@@ -109,19 +109,19 @@ export class MasterConnection {
 
   getState(): SerialConnectionState {
     if (this.tcp.isOpen) return { ...this.tcpState };
-    const serial = serialManager.getConnectionState();
+    const serial = this.serial.getConnectionState();
     // A TCP link that dropped keeps its reason until something else connects.
     return !serial.connected && this.tcpState.lastError ? { ...this.tcpState } : serial;
   }
 
   get framing(): Framing {
-    return this.tcp.isOpen ? this.tcpState.config?.framing ?? "tcp" : serialManager.getConnectionState().config?.framing ?? "rtu";
+    return this.tcp.isOpen ? this.tcpState.config?.framing ?? "tcp" : this.serial.getConnectionState().config?.framing ?? "rtu";
   }
 
   async open(config: SerialPortConfig): Promise<SerialConnectionState> {
     if (config?.transport === "tcp") {
       const normalized = validateTcpConfig(config);
-      await serialManager.close();
+      await this.serial.close();
       const tls = normalized.netProtocol === "tls" ? loadTlsFiles(config) : undefined;
       await this.tcp.open(normalized.host!, normalized.tcpPort!, 3000, normalized.netProtocol, tls);
       this.tcpState = { connected: true, config: normalized, openedAt: new Date().toISOString() };
@@ -129,12 +129,12 @@ export class MasterConnection {
     }
 
     await this.closeTcp();
-    return serialManager.open(config);
+    return this.serial.open(config);
   }
 
   async close(): Promise<SerialConnectionState> {
     await this.closeTcp();
-    return serialManager.close();
+    return this.serial.close();
   }
 
   /** Sends one request PDU to `unitId` and returns the parsed reply. Throws on timeout or I/O errors. */
@@ -159,7 +159,7 @@ export class MasterConnection {
       const request = buildAdu(framing, 0, pdu);
       const started = Date.now();
       try {
-        await serialManager.transact(request, { timeoutMs: turnaroundMs, expectedResponseLength: () => null });
+        await this.serial.transact(request, { timeoutMs: turnaroundMs, expectedResponseLength: () => null });
       } catch (error) {
         // Lo normal: nadie responde un broadcast.
         if (!(error instanceof Error) || !/Timed out/.test(error.message)) throw error;
@@ -194,13 +194,13 @@ export class MasterConnection {
     options: { timeoutMs: number; transactionId?: number; idleCompleteMs?: number }
   ): Promise<MasterTransaction> {
     const expectedResponseLength = (bytes: Uint8Array) => expectedAduLength(framing, bytes, "response");
-    if (!this.tcp.isOpen && this.tcpState.lastError && !serialManager.getConnectionState().connected) {
+    if (!this.tcp.isOpen && this.tcpState.lastError && !this.serial.getConnectionState().connected) {
       // The network link dropped: say so instead of "serial port is not connected".
       throw new Error(`${this.tcpState.lastError}. Vuelve a conectar.`);
     }
     const result = this.tcp.isOpen
       ? await this.tcp.transact(request, { ...options, expectedResponseLength })
-      : await serialManager.transact(request, { timeoutMs: options.timeoutMs, idleCompleteMs: options.idleCompleteMs, expectedResponseLength });
+      : await this.serial.transact(request, { timeoutMs: options.timeoutMs, idleCompleteMs: options.idleCompleteMs, expectedResponseLength });
 
     return {
       framing,
@@ -231,3 +231,60 @@ export class MasterConnection {
 }
 
 export const masterConnection = new MasterConnection();
+
+/**
+ * Extra connections, one per poll window that has its own port or IP. The
+ * main connection (id "main" or none) is the one in Dispositivos.
+ */
+export class MasterConnectionRegistry {
+  private readonly extra = new Map<string, MasterConnection>();
+  private internalEndpoint: Parameters<SerialManager["setInternalEndpoint"]>[0] = null;
+
+  get(id?: string | null): MasterConnection {
+    if (!id || id === "main") return masterConnection;
+    const connection = this.extra.get(id);
+    if (!connection) throw new Error("Esta ventana tiene conexión propia y no está conectada");
+    return connection;
+  }
+
+  setInternalEndpoint(endpoint: Parameters<SerialManager["setInternalEndpoint"]>[0]): void {
+    this.internalEndpoint = endpoint;
+  }
+
+  /** Every open connection with its id, the main one first. */
+  list(): Array<{ id: string; state: SerialConnectionState }> {
+    return [{ id: "main", state: masterConnection.getState() }, ...[...this.extra].map(([id, connection]) => ({ id, state: connection.getState() }))];
+  }
+
+  async open(id: string, config: SerialPortConfig): Promise<SerialConnectionState> {
+    if (!id || id === "main") throw new Error("Usa Conectar en Dispositivos para la conexión principal");
+    if (config?.transport !== "tcp") {
+      const busy = this.list().find((item) => item.id !== id && item.state.connected && item.state.config?.transport !== "tcp" && samePath(item.state.config?.path, config?.path));
+      if (busy) throw new Error(`${config.path} ya está abierto por ${busy.id === "main" ? "la conexión principal" : "otra ventana"}: comparte esa conexión o usa otro puerto`);
+    }
+    await this.close(id);
+    const serial = new SerialManager();
+    serial.setInternalEndpoint(this.internalEndpoint);
+    const connection = new MasterConnection(serial);
+    const state = await connection.open(config);
+    this.extra.set(id, connection);
+    return state;
+  }
+
+  async close(id: string): Promise<void> {
+    const connection = this.extra.get(id);
+    if (!connection) return;
+    this.extra.delete(id);
+    await connection.close();
+  }
+
+  async closeAll(): Promise<void> {
+    await Promise.all([...this.extra.keys()].map((id) => this.close(id)));
+  }
+}
+
+function samePath(left: string | undefined, right: string | undefined): boolean {
+  return Boolean(left && right && left.trim().toLowerCase() === right.trim().toLowerCase());
+}
+
+export const masterConnections = new MasterConnectionRegistry();

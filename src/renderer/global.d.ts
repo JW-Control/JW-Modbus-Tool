@@ -69,6 +69,12 @@ declare global {
         open: (config: SerialPortConfig) => Promise<SerialOperationResult<SerialConnectionState>>;
         close: () => Promise<SerialOperationResult<SerialConnectionState>>;
       };
+      connections?: {
+        /** Opens the own connection of a poll window (`id` = window id). */
+        open: (request: { id: string; config: SerialPortConfig }) => Promise<SerialOperationResult<SerialConnectionState>>;
+        close: (id: string) => Promise<SerialOperationResult<{ connected: boolean }>>;
+        list: () => Promise<SerialOperationResult<Array<{ id: string; state: SerialConnectionState }>>>;
+      };
       modbus: {
         readCoils: (
           command: ReadCoilsCommand

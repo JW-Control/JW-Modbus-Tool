@@ -57,7 +57,7 @@
 .pollConfig {
   grid-column: 1 / 3;
   display: grid;
-  grid-template-columns: 1.4fr .7fr 1.6fr 1fr .8fr .9fr .9fr 1.3fr 1.5fr;
+  grid-template-columns: 1.3fr .6fr 1.5fr 1fr .7fr .8fr .8fr 1.2fr 1.4fr 1.4fr;
   gap: 10px;
   align-items: end;
   padding: 12px;
@@ -209,3 +209,17 @@
 .trafficPick.selected { outline: 1px solid var(--accent, #3ddc84); outline-offset: -1px; border-radius: 6px; }
 .trafficDecode { flex-shrink: 0; max-height: 46%; overflow-y: auto; margin-top: 8px; padding: 10px; border: 1px solid #2d5c7566; border-radius: 8px; }
 .trafficDecode > header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+
+/* Conexión propia por ventana */
+.pollLink { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 10px; padding: 10px 12px; border-color: #a66cff55; }
+.pollLink.on { border-color: #69d94566; }
+.pollLink > strong { flex-basis: 100%; display: flex; align-items: center; gap: 6px; font-size: .85rem; }
+.pollLink .pf { min-width: 90px; }
+.pollLink .pf.wide { min-width: 170px; }
+.pollLinkTag { display: inline-flex; align-items: center; gap: 4px; color: #b794ff; }
+.pollLinkTag.on { color: #69d945; }
+.pollMain.hasLink { grid-template-rows: auto auto auto minmax(0, 1fr); }
+.pollLink { grid-column: 1 / 3; }
+.pollLink > .pf { flex: 0 0 auto; width: 120px; }
+.pollLink > .pf.wide { flex: 1 1 200px; width: auto; max-width: 300px; }
+.pollLink > button { flex: 0 0 auto; }
