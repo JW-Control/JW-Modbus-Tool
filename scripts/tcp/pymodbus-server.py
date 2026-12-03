@@ -5,6 +5,9 @@
 #
 #   pip install pymodbus
 #   python scripts/tcp/pymodbus-server.py [--port 5502] [--framing socket|rtu] [--pasarela]
+#   python scripts/tcp/pymodbus-server.py --udp            (Modbus UDP)
+#   python scripts/tcp/pymodbus-server.py --tls --port 8802 (Modbus/TCP Security,
+#       con los certificados de prueba de tests/fixtures/tls; exige certificado de cliente)
 #
 # Solo existe el unit id 1. Por defecto los demás no responden (como el JWPLC
 # con JWPLC_ModbusTCP); con --pasarela responden la excepción 0B, como una
@@ -22,7 +25,10 @@ from pymodbus.datastore import (ModbusDeviceContext, ModbusSequentialDataBlock,
                                 ModbusServerContext)
 from pymodbus.pdu import ExceptionResponse
 from pymodbus.pdu.device import ModbusDeviceIdentification
-from pymodbus.server import StartAsyncTcpServer
+import os
+import ssl
+
+from pymodbus.server import StartAsyncTcpServer, StartAsyncTlsServer, StartAsyncUdpServer
 
 
 def block(values):
@@ -36,6 +42,8 @@ async def main():
     parser.add_argument("--port", type=int, default=5502)
     parser.add_argument("--framing", choices=["socket", "rtu"], default="socket")
     parser.add_argument("--pasarela", action="store_true")
+    parser.add_argument("--udp", action="store_true", help="Modbus UDP en vez de TCP")
+    parser.add_argument("--tls", action="store_true", help="Modbus/TCP Security (TLS con certificado de cliente)")
     args = parser.parse_args()
 
     device = ModbusDeviceContext(
@@ -51,7 +59,8 @@ async def main():
         "MajorMinorRevision": "1.0",
     })
     framer = FramerType.SOCKET if args.framing == "socket" else FramerType.RTU
-    print(f"Servidor Modbus TCP ({args.framing}) en {args.host}:{args.port}", flush=True)
+    net = "UDP" if args.udp else "TLS" if args.tls else "TCP"
+    print(f"Servidor Modbus {net} ({args.framing}) en {args.host}:{args.port}", flush=True)
     def as_gateway(sending, pdu):
         # pymodbus contesta 04 por un unit id que no tiene; una pasarela contesta 0B.
         if sending and args.pasarela and pdu.dev_id != 1 and isinstance(pdu, ExceptionResponse):
@@ -66,7 +75,7 @@ async def main():
                 return b""
         return data
 
-    await StartAsyncTcpServer(
+    common = dict(
         context=context,
         identity=identity,
         address=(args.host, args.port),
@@ -74,6 +83,18 @@ async def main():
         trace_pdu=as_gateway,
         trace_packet=silent_for_others,
     )
+    if args.udp:
+        await StartAsyncUdpServer(**common)
+    elif args.tls:
+        certs = os.path.join(os.path.dirname(__file__), "..", "..", "tests", "fixtures", "tls")
+        sslctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH, cafile=os.path.join(certs, "ca.pem"))
+        sslctx.load_cert_chain(os.path.join(certs, "server.pem"), os.path.join(certs, "server.key"))
+        sslctx.verify_mode = ssl.CERT_REQUIRED
+        if args.framing == "socket":
+            common["framer"] = FramerType.TLS
+        await StartAsyncTlsServer(sslctx=sslctx, **common)
+    else:
+        await StartAsyncTcpServer(**common)
 
 
 if __name__ == "__main__":

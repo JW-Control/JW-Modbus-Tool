@@ -5,12 +5,15 @@
 import { buildAdu, expectedAduLength, parseAdu, type Framing, type ParsedAdu } from "../../shared/modbus/adu.js";
 import {
   DEFAULT_TCP_PORT,
+  DEFAULT_TLS_PORT,
+  type NetProtocol,
   type NormalizedSerialPortConfig,
   type SerialConnectionState,
   type SerialPortConfig
 } from "../../shared/serial/types.js";
 import { serialManager } from "../serial/serialManager.js";
-import { TcpMasterLink } from "../tcp/tcpMasterLink.js";
+import { readFileSync } from "node:fs";
+import { TcpMasterLink, type TlsClientOptions } from "../tcp/tcpMasterLink.js";
 
 export interface MasterTransaction {
   framing: Framing;
@@ -41,7 +44,13 @@ export function validateTcpConfig(config: SerialPortConfig): NormalizedSerialPor
     throw new Error(`Dirección no válida: ${host}`);
   }
 
-  const tcpPort = config.tcpPort ?? DEFAULT_TCP_PORT;
+  const netProtocol: NetProtocol = config.netProtocol ?? "tcp";
+
+  if (!["tcp", "udp", "tls"].includes(netProtocol)) {
+    throw new Error("El protocolo de red debe ser tcp, udp o tls");
+  }
+
+  const tcpPort = config.tcpPort ?? (netProtocol === "tls" ? DEFAULT_TLS_PORT : DEFAULT_TCP_PORT);
 
   if (!Number.isInteger(tcpPort) || tcpPort < 1 || tcpPort > 65535) {
     throw new Error("El puerto TCP debe estar entre 1 y 65535");
@@ -64,8 +73,26 @@ export function validateTcpConfig(config: SerialPortConfig): NormalizedSerialPor
     transport: "tcp",
     framing: tcpFraming === "mbap" ? "tcp" : "rtu",
     host,
-    tcpPort
+    tcpPort,
+    netProtocol
   };
+}
+
+/** Reads the PEM files for Modbus/TCP Security. Paths left empty are skipped. */
+export function loadTlsFiles(config: SerialPortConfig): TlsClientOptions {
+  const files = config.tls ?? {};
+  const read = (path: string | undefined, label: string) => {
+    if (!path?.trim()) return undefined;
+    try {
+      return readFileSync(path.trim());
+    } catch (error) {
+      throw new Error(`No se pudo leer ${label} (${path}): ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+  const cert = read(files.certPath, "el certificado del cliente");
+  const key = read(files.keyPath, "la clave privada");
+  if (Boolean(cert) !== Boolean(key)) throw new Error("El certificado del cliente y su clave privada van juntos: indica los dos o ninguno");
+  return { cert, key, ca: read(files.caPath, "el certificado de la CA"), verifyServer: files.verifyServer ?? true };
 }
 
 export class MasterConnection {
@@ -95,7 +122,8 @@ export class MasterConnection {
     if (config?.transport === "tcp") {
       const normalized = validateTcpConfig(config);
       await serialManager.close();
-      await this.tcp.open(normalized.host!, normalized.tcpPort!);
+      const tls = normalized.netProtocol === "tls" ? loadTlsFiles(config) : undefined;
+      await this.tcp.open(normalized.host!, normalized.tcpPort!, 3000, normalized.netProtocol, tls);
       this.tcpState = { connected: true, config: normalized, openedAt: new Date().toISOString() };
       return this.getState();
     }
@@ -166,6 +194,10 @@ export class MasterConnection {
     options: { timeoutMs: number; transactionId?: number; idleCompleteMs?: number }
   ): Promise<MasterTransaction> {
     const expectedResponseLength = (bytes: Uint8Array) => expectedAduLength(framing, bytes, "response");
+    if (!this.tcp.isOpen && this.tcpState.lastError && !serialManager.getConnectionState().connected) {
+      // The network link dropped: say so instead of "serial port is not connected".
+      throw new Error(`${this.tcpState.lastError}. Vuelve a conectar.`);
+    }
     const result = this.tcp.isOpen
       ? await this.tcp.transact(request, { ...options, expectedResponseLength })
       : await serialManager.transact(request, { timeoutMs: options.timeoutMs, idleCompleteMs: options.idleCompleteMs, expectedResponseLength });

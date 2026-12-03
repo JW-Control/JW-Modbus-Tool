@@ -65,3 +65,28 @@ node scripts/tcp/tcp-interop.mjs --host <IP del JWPLC> --port 502 --equipo
 
 (`--equipo` solo lee FC3 y escribe/relee FC6 en la dirección `--dir`, 0 por
 defecto, para no depender del mapa del servidor de referencia).
+
+## Modbus UDP y Modbus/TCP Security (TLS) — desde 0.3
+
+El servidor de referencia también atiende UDP y TLS:
+
+```
+python scripts/tcp/pymodbus-server.py --udp --port 5503
+python scripts/tcp/pymodbus-server.py --tls --port 8802
+npm run build:main
+node scripts/tcp/tcp-interop.mjs --red udp --port 5503
+node scripts/tcp/tcp-interop.mjs --red tls --port 8802
+```
+
+El modo TLS usa los certificados de prueba de `tests/fixtures/tls` (CA propia,
+servidor `localhost`/`127.0.0.1` y cliente con rol «Operator»). El servidor
+exige certificado de cliente, como pide la especificación Modbus/TCP Security.
+Para otros certificados: `--cert cliente.pem --key cliente.key --ca ca.pem`;
+`--sin-verificar` acepta un servidor con certificado propio no verificado.
+
+En la app: Dispositivos → TCP / Ethernet → **Red**: TCP, UDP o TLS. Con TLS
+el puerto cambia a 802 y aparecen los campos del certificado, la clave y la
+CA. El Simulador atiende UDP en el mismo puerto que TCP si se marca «Atender
+también Modbus UDP en el mismo puerto».
+
+Resultado 03/12: 35/35 pasos por UDP y 35/35 por TLS contra pymodbus 3.16.

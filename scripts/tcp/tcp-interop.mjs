@@ -7,6 +7,9 @@
 //
 //   npm run build:main
 //   node scripts/tcp/tcp-interop.mjs [--host 127.0.0.1] [--port 5502] [--unit 1] [--framing mbap|rtu] [--rounds 50]
+//   node scripts/tcp/tcp-interop.mjs --red udp                 (Modbus UDP)
+//   node scripts/tcp/tcp-interop.mjs --red tls --port 8802     (Modbus/TCP Security con
+//       los certificados de prueba de tests/fixtures/tls; --cert/--key/--ca para otros)
 //
 // Con --equipo solo hace lecturas FC3 y una escritura/lectura FC6 en la
 // dirección --dir (por defecto 0), para no depender de la memoria del
@@ -25,9 +28,14 @@ const tcpFraming = arg("--framing", "mbap");
 const rounds = Number(arg("--rounds", 50));
 const realDevice = process.argv.includes("--equipo");
 const dir = Number(arg("--dir", 0));
+const netProtocol = arg("--red", "tcp");
+const fixtures = new URL("../../tests/fixtures/tls/", import.meta.url).pathname;
+const tls = netProtocol === "tls"
+  ? { certPath: arg("--cert", `${fixtures}client.pem`), keyPath: arg("--key", `${fixtures}client.key`), caPath: arg("--ca", `${fixtures}ca.pem`), verifyServer: !process.argv.includes("--sin-verificar") }
+  : undefined;
 
-await masterConnection.open({ transport: "tcp", host, tcpPort, tcpFraming });
-console.log(`Conectado a ${host}:${tcpPort} (${tcpFraming}), unit ${unitId}`);
+await masterConnection.open({ transport: "tcp", host, tcpPort, tcpFraming, netProtocol, tls });
+console.log(`Conectado a ${host}:${tcpPort} (${netProtocol.toUpperCase()}, ${tcpFraming}), unit ${unitId}`);
 
 const failures = [];
 let steps = 0;

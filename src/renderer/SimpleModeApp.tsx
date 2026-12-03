@@ -49,7 +49,7 @@ import { FrameDecoderPanel } from "./FrameDecoderPanel.js";
 import { pollEngine, type PollActionEvent, type PollDefinition, type PollStatus } from "./pollEngine.js";
 import { addressModeLabels, addressModes, isAddressMode, tableOf, toDisplayAddress, toProtocolAddress, type AddressMode } from "./addressing.js";
 import type { Framing } from "../shared/modbus/adu.js";
-import type { SerialOperationResult, MasterTransport, SerialFraming, TcpFraming } from "../shared/serial/types.js";
+import type { SerialOperationResult, MasterTransport, NetProtocol, SerialFraming, TcpFraming, TlsClientFiles } from "../shared/serial/types.js";
 import type { RtuMasterActionResult } from "../shared/modbus/masterActionTypes.js";
 import { SCAN_PROBES, deviceAnswered, functionSupported, normalizeScanSettings, scanIds, type ProbeOutcome, type ScanSettings } from "./scanPlan.js";
 
@@ -146,6 +146,10 @@ interface ConnectionSettings {
   host?: string;
   tcpPort?: number;
   tcpFraming?: TcpFraming;
+  /** Since 0.3: TCP, UDP or TLS. */
+  netProtocol?: NetProtocol;
+  /** Since 0.3: certificate files for Modbus/TCP Security. */
+  tls?: TlsClientFiles;
   port: string;
   baudRate: number;
   dataBits: number;
@@ -215,6 +219,8 @@ export function SimpleModeApp() {
   const [host, setHost] = useState(() => loadStored(LAST_TCP_HOST_STORAGE_KEY) || "127.0.0.1");
   const [tcpPort, setTcpPort] = useState(502);
   const [tcpFraming, setTcpFraming] = useState<TcpFraming>("mbap");
+  const [netProtocol, setNetProtocol] = useState<NetProtocol>("tcp");
+  const [tlsFiles, setTlsFiles] = useState<TlsClientFiles>({ verifyServer: true });
   const [addressMode, setAddressMode] = useState<AddressMode>(() => { const stored = loadStored(ADDRESS_MODE_STORAGE_KEY); return isAddressMode(stored) ? stored : "jw"; });
   const addressModeRef = useRef(addressMode);
   addressModeRef.current = addressMode;
@@ -222,7 +228,7 @@ export function SimpleModeApp() {
   const pollDefinitions = useMemo(() => pollWindows.map((window) => window.def), [pollWindows]);
   const framing: Framing = transport === "tcp" ? (tcpFraming === "mbap" ? "tcp" : "rtu") : serialFraming;
   const connectionLabel = transport === "tcp" ? `${host}:${tcpPort}` : port === INTERNAL_SIMULATOR_PATH ? INTERNAL_PORT_LABEL : port || "Sin puerto";
-  const protocolLabel = protocolName(transport, serialFraming, tcpFraming);
+  const protocolLabel = protocolName(transport, serialFraming, tcpFraming, netProtocol);
   const [activity, setActivity] = useState<ActivityRow[]>([]);
   const [traffic, setTraffic] = useState<TrafficRow[]>([]);
   const [stats, setStats] = useState<Stats>({ requests: 0, responses: 0, errors: 0, timeouts: 0 });
@@ -243,7 +249,7 @@ export function SimpleModeApp() {
     () => (activeId === null ? null : devices.find((device) => device.id === activeId) ?? null),
     [activeId, devices]
   );
-  const connectionSettings = useMemo<ConnectionSettings>(() => ({ protocol: protocolLabel, transport, serialFraming, host, tcpPort, tcpFraming, port, baudRate: baud, dataBits, parity, stopBits, timeoutMs: timeout, echo }), [protocolLabel, transport, serialFraming, host, tcpPort, tcpFraming, port, baud, dataBits, parity, stopBits, timeout, echo]);
+  const connectionSettings = useMemo<ConnectionSettings>(() => ({ protocol: protocolLabel, transport, serialFraming, host, tcpPort, tcpFraming, netProtocol, tls: tlsFiles, port, baudRate: baud, dataBits, parity, stopBits, timeoutMs: timeout, echo }), [protocolLabel, transport, serialFraming, host, tcpPort, tcpFraming, netProtocol, tlsFiles, port, baud, dataBits, parity, stopBits, timeout, echo]);
   const currentSignature = useMemo(() => signatureFromState({ sessionName, connection: connectionSettings, addressMode, pollWindows: pollDefinitions, devices, activeId, stats, quick, regs, activity, traffic, tests, testsRuntime, testsExecutionHistory, notes, simulatorDevices }), [sessionName, connectionSettings, addressMode, pollDefinitions, devices, activeId, stats, quick, regs, activity, traffic, tests, testsRuntime, testsExecutionHistory, notes, simulatorDevices]);
   const sessionState = useMemo<SessionState>(() => {
     const isClean = devices.length === 0 && activity.length === 0 && stats.requests === 0 && testsExecutionHistory.length === 0 && notes.trim().length === 0 && simulatorDevices.length === 0 && pollDefinitions.length === 0;
@@ -300,6 +306,7 @@ export function SimpleModeApp() {
           if (state.config.host) setHost(state.config.host);
           if (state.config.tcpPort) setTcpPort(state.config.tcpPort);
           setTcpFraming(state.config.framing === "rtu" ? "rtu" : "mbap");
+          if (state.config.netProtocol) setNetProtocol(state.config.netProtocol);
         } else if (state.config.framing === "ascii" || state.config.framing === "rtu") setSerialFraming(state.config.framing);
       }
     }
@@ -342,7 +349,7 @@ export function SimpleModeApp() {
     pollEngine.stopAll();
     setBusy(true);
     const result = transport === "tcp"
-      ? await bridge.serial.open({ path: "", baudRate: 0, transport: "tcp", host: host.trim(), tcpPort, tcpFraming })
+      ? await bridge.serial.open({ path: "", baudRate: 0, transport: "tcp", host: host.trim(), tcpPort, tcpFraming, netProtocol, tls: netProtocol === "tls" ? tlsFiles : undefined })
       : await bridge.serial.open({ path: port, baudRate: baud, dataBits: dataBits === 7 ? 7 : 8, parity: parity as "none" | "even" | "odd", stopBits: stopBits === 2 ? 2 : 1, echo, transport: "serial", framing: serialFraming });
     setBusy(false);
     if (!result.ok) {
@@ -484,6 +491,8 @@ export function SimpleModeApp() {
     if (document.connection.host) setHost(document.connection.host);
     setTcpPort(document.connection.tcpPort ?? 502);
     setTcpFraming(document.connection.tcpFraming === "rtu" ? "rtu" : "mbap");
+    setNetProtocol(document.connection.netProtocol ?? "tcp");
+    setTlsFiles(document.connection.tls ?? { verifyServer: true });
     if (document.addressMode) setAddressMode(document.addressMode);
     pollEngine.load(document.pollWindows ?? []);
     setDevices(document.devices ?? []);
@@ -729,10 +738,10 @@ export function SimpleModeApp() {
   function handleMaximize() { bridge?.window?.maximize?.(); }
   function handleClose() { bridge?.window?.close?.(); }
 
-  return <main className="shell"><header className="toolbar" style={{ WebkitAppRegion: "drag" } as React.CSSProperties}><div className="brand"><span>JW</span><div><strong>JW Modbus Tool</strong><em>Modo sencillo</em></div></div><div className="toolbar-actions" style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}><Tool icon={FileText} label="Nuevo" onClick={newSession} /><Tool icon={FolderOpen} label="Abrir" onClick={() => void openSessionFile()} /><Tool icon={Save} label="Guardar" onClick={saveSession} /><i /><Tool icon={Plug} label="Conectar" tone="ok" onClick={connect} /><Tool icon={Unplug} label="Desconectar" tone="danger" onClick={disconnect} /><i /><Tool icon={Search} label="Escanear" onClick={scanDevices} /></div><div className="window-buttons" style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}>{busy && <span>Procesando…</span>}<button onClick={handleMinimize}><Minus size={18} strokeWidth={2} /></button><button onClick={handleMaximize}><Square size={14} strokeWidth={2.5} /></button><button className="close-btn" onClick={handleClose}><X size={18} strokeWidth={2} /></button></div></header><div className="body"><aside className="sidebar"><nav>{nav.map((item) => <button key={item.id} className={view === item.id ? "active" : ""} onClick={() => setView(item.id)}><item.icon size={21} />{item.label}</button>)}</nav><div className="helper"><Info size={18} /><strong>¿Cómo funciona?</strong><p>{message}</p></div><div className="license"><Dot />Licencia MIT<br /><small>Versión {__APP_VERSION__}</small></div></aside><section className="workspace">{view === "devices" && <DevicesView {...{ transport, setTransport, serialFraming, setSerialFraming, host, setHost, tcpPort, setTcpPort, tcpFraming, setTcpFraming, addressMode, setAddressMode, protocolLabel, connectionLabel, ports, port, setPort, refreshPorts, baud, setBaud, dataBits, setDataBits, parity, setParity, stopBits, setStopBits, echo, setEcho, timeout, setTimeoutMs, connected, devices, activeId, activeDevice, selectDevice, scanDevices, lastScan, scanSettings, setScanSettings, scanProgress, stats, qFn, setQFn, qAddr, setQAddr, qQty, setQQty, quick, quickRead, activity, connect, disconnect, clearActivity: () => setActivity([]) }} />}{view === "sessions" && <SessionsView {...{ protocolLabel, connectionLabel, transport, sessionName, setSessionName, recentSessions, onNew: newSession, onSave: saveSession, onSaveAs: saveSessionAs, onOpen: openSessionFile, activity, devices, stats, traffic, tests, testsRuntime, connected, port, baud, dataBits, parity, stopBits, activeId, sessionId, sessionFilePath, sessionState, notes, setNotes, renameDevice }} />}{view === "tests" && <NativeTestsView activeSlaveId={activeId} port={port} baud={baud} runtimeState={testsRuntime} resetKey={testsResetKey} onRuntimeStateChange={setTestsRuntime} onMessage={setMessage} onSaveSession={saveSession} isSessionSaved={!!sessionFilePath} />}{view === "registers" && <PollView addressMode={addressMode} connected={connected} activeSlaveId={activeId} onMessage={setMessage} />}{view === "functions" && <FunctionsView addressMode={addressMode} connected={connected} framing={framing} defaultUnitId={activeId ?? 1} timeoutMs={timeout} onResult={recordFunctionResult} onMessage={setMessage} />}{view === "traffic" && <TrafficView traffic={traffic} protocolLabel={protocolLabel} />}{view === "simulator" && <SimulatorView masterPort={port} masterConnected={connected} onMessage={setMessage} />}</section></div><footer className="status"><Dot /><strong>{connected ? "Conectado" : "Inactivo"}</strong><span>{protocolLabel}</span><span>{connectionLabel}</span>{transport === "serial" && port !== INTERNAL_SIMULATOR_PATH ? <><span>{baud}</span><span>{dataBits}{parity === "none" ? "N" : parity[0].toUpperCase()}{stopBits}</span></> : null}<span>{pollWindows.filter((window) => window.rt.running).length} sondeando</span><span>Slave activo ID {activeId ?? "—"}</span><span>{sessionState}</span></footer></main>;
+  return <main className="shell"><header className="toolbar" style={{ WebkitAppRegion: "drag" } as React.CSSProperties}><div className="brand"><span>JW</span><div><strong>JW Modbus Tool</strong><em>Modo sencillo</em></div></div><div className="toolbar-actions" style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}><Tool icon={FileText} label="Nuevo" onClick={newSession} /><Tool icon={FolderOpen} label="Abrir" onClick={() => void openSessionFile()} /><Tool icon={Save} label="Guardar" onClick={saveSession} /><i /><Tool icon={Plug} label="Conectar" tone="ok" onClick={connect} /><Tool icon={Unplug} label="Desconectar" tone="danger" onClick={disconnect} /><i /><Tool icon={Search} label="Escanear" onClick={scanDevices} /></div><div className="window-buttons" style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}>{busy && <span>Procesando…</span>}<button onClick={handleMinimize}><Minus size={18} strokeWidth={2} /></button><button onClick={handleMaximize}><Square size={14} strokeWidth={2.5} /></button><button className="close-btn" onClick={handleClose}><X size={18} strokeWidth={2} /></button></div></header><div className="body"><aside className="sidebar"><nav>{nav.map((item) => <button key={item.id} className={view === item.id ? "active" : ""} onClick={() => setView(item.id)}><item.icon size={21} />{item.label}</button>)}</nav><div className="helper"><Info size={18} /><strong>¿Cómo funciona?</strong><p>{message}</p></div><div className="license"><Dot />Licencia MIT<br /><small>Versión {__APP_VERSION__}</small></div></aside><section className="workspace">{view === "devices" && <DevicesView {...{ transport, setTransport, serialFraming, setSerialFraming, host, setHost, tcpPort, setTcpPort, tcpFraming, setTcpFraming, netProtocol, setNetProtocol, tlsFiles, setTlsFiles, addressMode, setAddressMode, protocolLabel, connectionLabel, ports, port, setPort, refreshPorts, baud, setBaud, dataBits, setDataBits, parity, setParity, stopBits, setStopBits, echo, setEcho, timeout, setTimeoutMs, connected, devices, activeId, activeDevice, selectDevice, scanDevices, lastScan, scanSettings, setScanSettings, scanProgress, stats, qFn, setQFn, qAddr, setQAddr, qQty, setQQty, quick, quickRead, activity, connect, disconnect, clearActivity: () => setActivity([]) }} />}{view === "sessions" && <SessionsView {...{ protocolLabel, connectionLabel, transport, sessionName, setSessionName, recentSessions, onNew: newSession, onSave: saveSession, onSaveAs: saveSessionAs, onOpen: openSessionFile, activity, devices, stats, traffic, tests, testsRuntime, connected, port, baud, dataBits, parity, stopBits, activeId, sessionId, sessionFilePath, sessionState, notes, setNotes, renameDevice }} />}{view === "tests" && <NativeTestsView activeSlaveId={activeId} port={port} baud={baud} runtimeState={testsRuntime} resetKey={testsResetKey} onRuntimeStateChange={setTestsRuntime} onMessage={setMessage} onSaveSession={saveSession} isSessionSaved={!!sessionFilePath} />}{view === "registers" && <PollView addressMode={addressMode} connected={connected} activeSlaveId={activeId} onMessage={setMessage} />}{view === "functions" && <FunctionsView addressMode={addressMode} connected={connected} framing={framing} defaultUnitId={activeId ?? 1} timeoutMs={timeout} onResult={recordFunctionResult} onMessage={setMessage} />}{view === "traffic" && <TrafficView traffic={traffic} protocolLabel={protocolLabel} />}{view === "simulator" && <SimulatorView masterPort={port} masterConnected={connected} onMessage={setMessage} />}</section></div><footer className="status"><Dot /><strong>{connected ? "Conectado" : "Inactivo"}</strong><span>{protocolLabel}</span><span>{connectionLabel}</span>{transport === "serial" && port !== INTERNAL_SIMULATOR_PATH ? <><span>{baud}</span><span>{dataBits}{parity === "none" ? "N" : parity[0].toUpperCase()}{stopBits}</span></> : null}<span>{pollWindows.filter((window) => window.rt.running).length} sondeando</span><span>Slave activo ID {activeId ?? "—"}</span><span>{sessionState}</span></footer></main>;
 }
 
-function DevicesView(props: { transport: MasterTransport; setTransport: (value: MasterTransport) => void; serialFraming: SerialFraming; setSerialFraming: (value: SerialFraming) => void; host: string; setHost: (value: string) => void; tcpPort: number; setTcpPort: (value: number) => void; tcpFraming: TcpFraming; setTcpFraming: (value: TcpFraming) => void; addressMode: AddressMode; setAddressMode: (value: AddressMode) => void; protocolLabel: string; connectionLabel: string; ports: PortOption[]; port: string; setPort: (value: string) => void; refreshPorts: () => void; baud: number; setBaud: (value: number) => void; dataBits: number; setDataBits: (value: number) => void; parity: string; setParity: (value: string) => void; stopBits: number; setStopBits: (value: number) => void; echo: EchoMode; setEcho: (value: EchoMode) => void; timeout: number; setTimeoutMs: (value: number) => void; connected: boolean; devices: Device[]; activeId: number | null; activeDevice: Device | null; selectDevice: (id: number) => void; scanDevices: () => void; lastScan: Date | null; scanSettings: ScanSettings; setScanSettings: (next: Partial<ScanSettings>) => void; scanProgress: { id: number; done: number; total: number } | null; stats: Stats; qFn: Fn; setQFn: (value: Fn) => void; qAddr: number; setQAddr: (value: number) => void; qQty: number; setQQty: (value: number) => void; quick: RegisterRow[]; quickRead: () => void; activity: ActivityRow[]; connect: () => void; disconnect: () => void; clearActivity: () => void }) {
+function DevicesView(props: { transport: MasterTransport; setTransport: (value: MasterTransport) => void; serialFraming: SerialFraming; setSerialFraming: (value: SerialFraming) => void; host: string; setHost: (value: string) => void; tcpPort: number; setTcpPort: (value: number) => void; tcpFraming: TcpFraming; setTcpFraming: (value: TcpFraming) => void; netProtocol: NetProtocol; setNetProtocol: (value: NetProtocol) => void; tlsFiles: TlsClientFiles; setTlsFiles: (value: TlsClientFiles) => void; addressMode: AddressMode; setAddressMode: (value: AddressMode) => void; protocolLabel: string; connectionLabel: string; ports: PortOption[]; port: string; setPort: (value: string) => void; refreshPorts: () => void; baud: number; setBaud: (value: number) => void; dataBits: number; setDataBits: (value: number) => void; parity: string; setParity: (value: string) => void; stopBits: number; setStopBits: (value: number) => void; echo: EchoMode; setEcho: (value: EchoMode) => void; timeout: number; setTimeoutMs: (value: number) => void; connected: boolean; devices: Device[]; activeId: number | null; activeDevice: Device | null; selectDevice: (id: number) => void; scanDevices: () => void; lastScan: Date | null; scanSettings: ScanSettings; setScanSettings: (next: Partial<ScanSettings>) => void; scanProgress: { id: number; done: number; total: number } | null; stats: Stats; qFn: Fn; setQFn: (value: Fn) => void; qAddr: number; setQAddr: (value: number) => void; qQty: number; setQQty: (value: number) => void; quick: RegisterRow[]; quickRead: () => void; activity: ActivityRow[]; connect: () => void; disconnect: () => void; clearActivity: () => void }) {
   const [activityDetail, setActivityDetail] = useState<ActivityRow | null>(null);
 
   return (
@@ -755,8 +764,15 @@ function DevicesView(props: { transport: MasterTransport; setTransport: (value: 
         ) : (
           <>
             <label className="field"><span>IP o equipo</span><input type="text" value={props.host} placeholder="192.168.1.10" onChange={(event) => props.setHost(event.target.value)} /></label>
-            <NumberField label="Puerto TCP" value={props.tcpPort} onChange={props.setTcpPort} />
-            <SelectField label="Protocolo" value={props.tcpFraming} onChange={(value) => props.setTcpFraming(value === "rtu" ? "rtu" : "mbap")} options={["mbap", "rtu"]} labels={{ mbap: "Modbus TCP (MBAP)", rtu: "RTU sobre TCP (pasarela)" }} />
+            <SelectField label="Red" value={props.netProtocol} onChange={(value) => {
+              const next: NetProtocol = value === "udp" || value === "tls" ? value : "tcp";
+              if (next === "tls" && props.tcpPort === 502) props.setTcpPort(802);
+              if (next !== "tls" && props.netProtocol === "tls" && props.tcpPort === 802) props.setTcpPort(502);
+              props.setNetProtocol(next);
+            }} options={["tcp", "udp", "tls"]} labels={{ tcp: "TCP", udp: "UDP", tls: "TLS (Modbus/TCP Security)" }} />
+            <NumberField label={props.netProtocol === "udp" ? "Puerto UDP" : "Puerto TCP"} value={props.tcpPort} onChange={props.setTcpPort} />
+            <SelectField label="Protocolo" value={props.tcpFraming} onChange={(value) => props.setTcpFraming(value === "rtu" ? "rtu" : "mbap")} options={["mbap", "rtu"]} labels={{ mbap: "Modbus (MBAP)", rtu: "RTU encapsulado (pasarela)" }} />
+            {props.netProtocol === "tls" && <TlsFields files={props.tlsFiles} onChange={props.setTlsFiles} disabled={props.connected} />}
           </>
         )}
         <NumberField label="Timeout (ms)" value={props.timeout} onChange={props.setTimeoutMs} />
@@ -1158,6 +1174,28 @@ function Field({ label, value, suffix, select }: { label: string; value: string;
   );
 }
 function NumberField({ label, value, suffix, onChange }: { label: string; value: number; suffix?: string; onChange: (value: number) => void }) { return <label className="field"><span>{label}</span><input type="number" value={value} onChange={(event) => onChange(Number(event.target.value))} />{suffix ? <small>{suffix}</small> : null}</label>; }
+function TlsFields({ files, onChange, disabled }: { files: TlsClientFiles; onChange: (value: TlsClientFiles) => void; disabled: boolean }) {
+  const bridge = window.jwModbus;
+  async function pick(key: "certPath" | "keyPath" | "caPath", title: string) {
+    const result = await bridge?.files.pickFile?.({ title, filters: [{ name: "PEM", extensions: ["pem", "crt", "cer", "key"] }] });
+    if (result?.ok && result.value.filePath) onChange({ ...files, [key]: result.value.filePath });
+  }
+  const row = (key: "certPath" | "keyPath" | "caPath", label: string, title: string) => (
+    <label className="field tlsField"><span>{label}</span>
+      <input type="text" value={files[key] ?? ""} placeholder="ruta del archivo .pem" disabled={disabled} onChange={(event) => onChange({ ...files, [key]: event.target.value })} />
+      <button className="ghost" disabled={disabled} onClick={(event) => { event.preventDefault(); void pick(key, title); }}>…</button>
+    </label>
+  );
+  return (
+    <div className="tlsFields">
+      {row("certPath", "Certificado", "Certificado del cliente (PEM)")}
+      {row("keyPath", "Clave privada", "Clave privada del cliente (PEM)")}
+      {row("caPath", "CA (opcional)", "Certificado de la CA que firmó al servidor")}
+      <label className="inlineCheck tlsVerify"><input type="checkbox" checked={files.verifyServer !== false} disabled={disabled} onChange={(event) => onChange({ ...files, verifyServer: event.target.checked })} />Verificar el certificado del equipo</label>
+    </div>
+  );
+}
+
 function SelectField({ label, value, onChange, options, labels, empty = "Sin opciones" }: { label: string; value: string; onChange: (value: string) => void; options: string[]; labels?: Record<string, string>; empty?: string }) { const choices = options.length > 0 ? options : [""]; return <label className="field"><span>{label}</span><select value={value} onChange={(event) => onChange(event.target.value)}>{choices.map((option) => <option key={option || empty} value={option}>{option ? labels?.[option] ?? option : empty}</option>)}</select></label>; }
 function PortSelectRow({ ports, port, setPort, refreshPorts }: { ports: PortOption[]; port: string; setPort: (value: string) => void; refreshPorts: () => void }) { const options = ports.length > 0 ? ports.map((item) => item.path) : [""]; return <div className="field" style={{ gridTemplateColumns: "1fr 38px 1.15fr", alignItems: "center" }}><span>Puerto</span><button className="ghost" onClick={refreshPorts} title="Recargar puertos" style={{ minWidth: 38, height: 34, padding: 0 }}><RefreshCw size={15} /></button><select value={port} onChange={(event) => setPort(event.target.value)}>{options.map((option) => <option key={option || "empty"} value={option}>{option === INTERNAL_SIMULATOR_PATH ? INTERNAL_PORT_LABEL : option || "Sin puertos"}</option>)}</select></div>; }
 function Tool({ icon: Icon, label, tone, onClick }: { icon: LucideIcon; label: string; tone?: "ok" | "danger"; onClick?: () => void }) { return <button className={tone ?? ""} onClick={onClick}><Icon size={18} />{label}</button>; }
@@ -1183,7 +1221,11 @@ function withUnit(row: RegisterRow) { return row.name; }
 function valueCell(row: RegisterRow) { if (row.type === "bool" || row.value === "ON" || row.value === "OFF") return <span className={`bitChip ${row.value === "ON" ? "on" : "off"}`}>{row.value}</span>; return row.value; }
 function valuesPreview(fn: Fn, rawStart: number, values: Array<number | boolean>, mode: AddressMode) { if (values.length === 0) return "—"; return values.slice(0, 6).map((value, index) => `${toDisplayAddress(mode, fnTable(fn), rawStart + index)}=${typeof value === "boolean" ? (value ? "ON" : "OFF") : value}`).join(", ") + (values.length > 6 ? "…" : ""); }
 function addressHelp(fn: Fn) { if (fn === "fc1") return "FC01 lee coils. El rango real depende del mapa del dispositivo o del template aplicado."; if (fn === "fc2") return "FC02 lee entradas discretas. El rango real depende del mapa del dispositivo o del template aplicado."; if (fn === "fc4") return "FC04 lee input registers. El rango real depende del mapa del dispositivo o del template aplicado."; return "FC03 lee holding registers. El rango real depende del mapa del dispositivo o del template aplicado."; }
-function protocolName(transport: MasterTransport, serialFraming: SerialFraming, tcpFraming: TcpFraming) { return transport === "tcp" ? (tcpFraming === "mbap" ? "Modbus TCP" : "RTU sobre TCP") : serialFraming === "ascii" ? "Modbus ASCII" : "Modbus RTU"; }
+function protocolName(transport: MasterTransport, serialFraming: SerialFraming, tcpFraming: TcpFraming, netProtocol: NetProtocol = "tcp") {
+  if (transport !== "tcp") return serialFraming === "ascii" ? "Modbus ASCII" : "Modbus RTU";
+  const net = netProtocol === "udp" ? "UDP" : netProtocol === "tls" ? "TCP Security" : "TCP";
+  return tcpFraming === "mbap" ? `Modbus ${net}` : `RTU sobre ${netProtocol === "udp" ? "UDP" : netProtocol === "tls" ? "TLS" : "TCP"}`;
+}
 function pollStatusLabel(status: PollStatus): Status { return status === "ok" ? "OK" : status === "timeout" ? "Timeout" : status === "crc" ? "CRC Error" : status === "exception" ? "Excepción" : "Error"; }
 function requestName(fc: number) { const names: Record<number, string> = { 1: "Read Coils", 2: "Read Discrete Inputs", 3: "Read Holding Registers", 4: "Read Input Registers", 5: "Write Single Coil", 6: "Write Single Register", 15: "Write Multiple Coils", 16: "Write Multiple Registers" }; return names[fc] ?? `FC${fc}`; }
 function loadStored(key: string) { try { return localStorage.getItem(key) || ""; } catch { return ""; } }
@@ -1263,6 +1305,8 @@ function connectionSignature(connection: ConnectionSettings) {
     host: connection.host ?? "",
     tcpPort: connection.tcpPort ?? 502,
     tcpFraming: connection.tcpFraming ?? "mbap",
+    netProtocol: connection.netProtocol ?? "tcp",
+    tls: connection.tls ?? null,
     port: connection.port,
     baud: connection.baudRate,
     dataBits: connection.dataBits,
@@ -1298,6 +1342,13 @@ function normalizeSessionDocument(data: unknown): SessionDocument | null {
       host: typeof doc.connection.host === "string" ? doc.connection.host : "",
       tcpPort: Number.isInteger(doc.connection.tcpPort) ? doc.connection.tcpPort : 502,
       tcpFraming: doc.connection.tcpFraming === "rtu" ? "rtu" : "mbap",
+      netProtocol: doc.connection.netProtocol === "udp" || doc.connection.netProtocol === "tls" ? doc.connection.netProtocol : "tcp",
+      tls: doc.connection.tls && typeof doc.connection.tls === "object" ? {
+        certPath: typeof doc.connection.tls.certPath === "string" ? doc.connection.tls.certPath : undefined,
+        keyPath: typeof doc.connection.tls.keyPath === "string" ? doc.connection.tls.keyPath : undefined,
+        caPath: typeof doc.connection.tls.caPath === "string" ? doc.connection.tls.caPath : undefined,
+        verifyServer: doc.connection.tls.verifyServer !== false
+      } : undefined,
       port: doc.connection.port ?? "",
       baudRate: doc.connection.baudRate ?? 115200,
       dataBits: doc.connection.dataBits ?? 8,

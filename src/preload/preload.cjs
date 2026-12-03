@@ -57,6 +57,7 @@ contextBridge.exposeInMainWorld("jwModbus", {
   },
   files: {
     saveText: (request) => ipcRenderer.invoke("file:saveText", request),
+    pickFile: (request) => ipcRenderer.invoke("file:pickFile", request),
     appendText: (request) => ipcRenderer.invoke("file:appendText", request)
   },
   sessions: {

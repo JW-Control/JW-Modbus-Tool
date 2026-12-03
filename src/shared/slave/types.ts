@@ -99,6 +99,8 @@ export interface SlaveSimulatorSettings {
   tcpHost?: string;
   tcpPort?: number;
   tcpFraming?: "tcp" | "rtu";
+  /** Also serve Modbus UDP on the TCP port. */
+  tcpUdp?: boolean;
 }
 
 export interface SlaveSimulatorSessionConfig {
@@ -125,6 +127,8 @@ export interface SlaveTcpConfig {
   port?: number;
   /** "tcp" = Modbus TCP (MBAP), "rtu" = RTU frames over TCP. Default "tcp". */
   framing?: "tcp" | "rtu";
+  /** Also answer Modbus UDP on the same port. */
+  udp?: boolean;
 }
 
 export interface SlaveTcpState {
@@ -134,6 +138,8 @@ export interface SlaveTcpState {
   /** Masters connected right now. */
   clients: number;
   startedAt: string;
+  /** Also answering Modbus UDP on the same port. */
+  udp: boolean;
 }
 
 export interface SlaveSimulatorState {

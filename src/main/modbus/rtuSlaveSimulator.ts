@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { createSocket, type Socket as UdpSocket } from "node:dgram";
 import { createServer, type Server, type Socket } from "node:net";
 import { SerialPort } from "serialport";
 import { formatAdu, type Framing } from "../../shared/modbus/adu.js";
@@ -92,6 +93,8 @@ interface TcpServerState {
   server: Server;
   config: SlaveTcpState;
   sockets: Set<Socket>;
+  /** Same port over UDP, when asked for. */
+  udp: UdpSocket | null;
 }
 
 export class RtuSlaveSimulator {
@@ -315,7 +318,17 @@ export class RtuSlaveSimulator {
       this.emitState();
     });
 
-    this.tcp = { server, sockets, config: { host, port, framing, clients: 0, startedAt: new Date().toISOString() } };
+    let udp: UdpSocket | null = null;
+    if (config?.udp) {
+      try {
+        udp = await this.openUdpServer(host, port, framing, sockets);
+      } catch (error) {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        throw error;
+      }
+    }
+
+    this.tcp = { server, sockets, udp, config: { host, port, framing, clients: 0, startedAt: new Date().toISOString(), udp: Boolean(udp) } };
     this.emitState();
     return this.getState();
   }
@@ -327,9 +340,39 @@ export class RtuSlaveSimulator {
 
     this.tcp = null;
     tcp.sockets.forEach((socket) => socket.destroy());
+    if (tcp.udp) await new Promise<void>((resolve) => tcp.udp!.close(() => resolve()));
     await new Promise<void>((resolve) => tcp.server.close(() => resolve()));
     this.emitState();
     return this.getState();
+  }
+
+  /** Modbus UDP: each datagram is one whole request, answered to its sender. */
+  private async openUdpServer(host: string, port: number, framing: Framing, sockets: Set<Socket>): Promise<UdpSocket> {
+    const udp = createSocket(host.includes(":") ? "udp6" : "udp4");
+    await new Promise<void>((resolve, reject) => {
+      udp.once("error", (error: NodeJS.ErrnoException) => {
+        reject(new Error(error.code === "EADDRINUSE" ? `El puerto UDP ${port} ya está en uso por otro programa` : error.message));
+      });
+      udp.bind(port, host, () => {
+        udp.removeAllListeners("error");
+        resolve();
+      });
+    });
+    udp.on("error", (error) => {
+      this.lastError = error.message;
+      this.emitState();
+    });
+    udp.on("message", (message: Buffer, remote) => {
+      const sink: ResponseSink = {
+        channel: `UDP ${remote.address.replace(/^::ffff:/, "")}:${remote.port}`,
+        framing,
+        isActive: () => this.tcp?.sockets === sockets,
+        write: (response) => udp.send(Buffer.from(response), remote.port, remote.address),
+        pending: new Set()
+      };
+      this.processFrame(Uint8Array.from(message), sink);
+    });
+    return udp;
   }
 
   private acceptTcpClient(socket: Socket, framing: Framing, sockets: Set<Socket>): void {

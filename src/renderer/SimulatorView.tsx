@@ -212,12 +212,12 @@ export function SimulatorView({ masterPort, masterConnected, onMessage }: { mast
     setBusy(true);
     const result = state.tcp
       ? await slave.stopTcp()
-      : await slave.startTcp({ host: settings.tcpHost ?? "0.0.0.0", port: settings.tcpPort ?? 502, framing: settings.tcpFraming ?? "tcp" });
+      : await slave.startTcp({ host: settings.tcpHost ?? "0.0.0.0", port: settings.tcpPort ?? 502, framing: settings.tcpFraming ?? "tcp", udp: settings.tcpUdp ?? false });
     setBusy(false);
     if (!result.ok) return onMessage(result.error);
     setState(result.value);
     onMessage(result.value.tcp
-      ? `Servidor ${result.value.tcp.framing === "tcp" ? "Modbus TCP" : "RTU sobre TCP"} escuchando en ${result.value.tcp.host}:${result.value.tcp.port}.`
+      ? `Servidor ${result.value.tcp.framing === "tcp" ? "Modbus TCP" : "RTU sobre TCP"}${result.value.tcp.udp ? " y UDP" : ""} escuchando en ${result.value.tcp.host}:${result.value.tcp.port}.`
       : "Servidor TCP detenido.");
   }
 
@@ -357,6 +357,7 @@ export function SimulatorView({ masterPort, masterConnected, onMessage }: { mast
                 <option value="rtu">RTU sobre TCP</option>
               </select>
             </label>
+            <label className="simCheck"><input type="checkbox" checked={settings.tcpUdp ?? false} disabled={Boolean(state.tcp)} onChange={(event) => setSettings({ ...settings, tcpUdp: event.target.checked })} />Atender también Modbus UDP en el mismo puerto</label>
           </div>
           <button className={state.tcp ? "simStop" : "purple"} disabled={busy} onClick={() => void toggleTcp()}>
             {state.tcp ? <><Square size={15} />Detener servidor TCP</> : <><Play size={15} />Iniciar servidor TCP</>}

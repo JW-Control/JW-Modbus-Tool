@@ -57,6 +57,18 @@ import type {
 const appendableFiles = new Set<string>();
 
 export function registerIpcHandlers(): void {
+  ipcMain.handle("file:pickFile", async (event, request: { title?: string; filters?: Array<{ name: string; extensions: string[] }> }) =>
+    toSerialResult(async () => {
+      const options: OpenDialogOptions = {
+        title: typeof request?.title === "string" ? request.title : "Elegir archivo",
+        properties: ["openFile"],
+        filters: Array.isArray(request?.filters) ? [...request.filters, { name: "Todos", extensions: ["*"] }] : undefined
+      };
+      const parentWindow = BrowserWindow.fromWebContents(event.sender);
+      const result = parentWindow ? await dialog.showOpenDialog(parentWindow, options) : await dialog.showOpenDialog(options);
+      return { filePath: result.canceled ? null : result.filePaths[0] ?? null };
+    })
+  );
   ipcMain.handle("file:saveText", async (event, request: SaveTextFileRequest) =>
     toSerialResult<SaveTextFileResult>(async () => {
       if (typeof request?.text !== "string") throw new Error("No hay texto para guardar");

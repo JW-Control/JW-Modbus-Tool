@@ -12,6 +12,21 @@ export type TcpFraming = "mbap" | "rtu";
 
 export const DEFAULT_TCP_PORT = 502;
 
+/** Network under the "tcp" transport: plain TCP, UDP datagrams or TLS (Modbus/TCP Security). */
+export type NetProtocol = "tcp" | "udp" | "tls";
+
+/** Modbus/TCP Security listens on 802 by default. */
+export const DEFAULT_TLS_PORT = 802;
+
+/** Client certificate files for Modbus/TCP Security (PEM). */
+export interface TlsClientFiles {
+  certPath?: string;
+  keyPath?: string;
+  caPath?: string;
+  /** Default true. false accepts a self-signed or unknown server certificate. */
+  verifyServer?: boolean;
+}
+
 /**
  * Port path that connects the master to the slave simulator in memory, with
  * no COM port involved. The serial format is accepted but has no effect.
@@ -54,6 +69,10 @@ export interface SerialPortConfig {
   tcpPort?: number;
   /** TCP only. Default: mbap. */
   tcpFraming?: TcpFraming;
+  /** TCP only. Default: tcp. */
+  netProtocol?: NetProtocol;
+  /** netProtocol "tls" only. */
+  tls?: TlsClientFiles;
 }
 
 export interface NormalizedSerialPortConfig {
@@ -69,6 +88,8 @@ export interface NormalizedSerialPortConfig {
   framing: Framing;
   host?: string;
   tcpPort?: number;
+  /** Network transport/protocol when `transport` is "tcp". */
+  netProtocol?: NetProtocol;
 }
 
 export interface SerialConnectionState {

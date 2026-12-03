@@ -123,6 +123,8 @@ declare global {
         saveText: (request: SaveTextFileRequest) => Promise<SerialOperationResult<SaveTextFileResult>>;
         /** Appends to a file chosen earlier with `saveText`. */
         appendText: (request: AppendTextFileRequest) => Promise<SerialOperationResult<{ bytesWritten: number }>>;
+        /** Shows an open dialog and returns the chosen path (null when canceled). */
+        pickFile?: (request: { title?: string; filters?: Array<{ name: string; extensions: string[] }> }) => Promise<SerialOperationResult<{ filePath: string | null }>>;
       };
       sessions: {
         saveFile: (
