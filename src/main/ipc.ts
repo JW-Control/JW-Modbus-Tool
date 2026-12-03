@@ -3,6 +3,7 @@ import type { OpenDialogOptions, SaveDialogOptions } from "electron";
 import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { masterConnection, masterConnections } from "./modbus/masterConnection.js";
+import { excelLink, type ExcelWriteRequest } from "./excel/excelLink.js";
 import {
   executeModbusRequest,
   sendRawFrame,
@@ -145,6 +146,14 @@ export function registerIpcHandlers(): void {
   ipcMain.handle("connections:close", async (_event, id: string) => toSerialResult(async () => {
     await masterConnections.close(String(id ?? ""));
     return { connected: false };
+  }));
+  ipcMain.handle("excel:write", async (_event, request: ExcelWriteRequest) => toSerialResult(async () => {
+    await excelLink.write(request);
+    return { ok: true };
+  }));
+  ipcMain.handle("excel:stop", async () => toSerialResult(async () => {
+    excelLink.stop();
+    return { ok: true };
   }));
   ipcMain.handle("connections:list", async () => toSerialResult(async () => masterConnections.list()));
   slaveSimulator.onEvent((event) => {

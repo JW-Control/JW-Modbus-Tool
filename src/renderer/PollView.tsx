@@ -2,7 +2,7 @@
 // slave, función, bloque, intervalo y formato de datos. Doble clic en un
 // valor para escribirlo; casilla de gráfica para trazarlo; registro a CSV.
 import { Fragment, useEffect, useMemo, useState, useSyncExternalStore, type KeyboardEvent } from "react";
-import { Bell, CircleDot, FileDown, Info, Link2, Pause, Play, Plug, Plus, RefreshCw, SlidersHorizontal, Square, Trash2, Unplug } from "lucide-react";
+import { Bell, CircleDot, FileDown, Sheet, Info, Link2, Pause, Play, Plug, Plus, RefreshCw, SlidersHorizontal, Square, Trash2, Unplug } from "lucide-react";
 import { INTERNAL_SIMULATOR_PATH, type SerialPortConfig, type SerialPortDescriptor } from "../shared/serial/types.js";
 import {
   MIN_POLL_INTERVAL_MS,
@@ -222,6 +222,7 @@ function PollWindow({ window, addressMode, connected, onMessage }: { window: Pol
             ? <button className="danger-btn" onClick={() => pollEngine.stop(def.id)}><Pause size={15} />Detener</button>
             : <button className="primary" onClick={() => pollEngine.start(def.id)} disabled={!canRead}><Play size={15} />Sondear</button>}
           <button className={rt.logPath ? "recordingBtn" : ""} onClick={() => void toggleLog()}><FileDown size={15} />{rt.logPath ? "Detener CSV" : "Registrar CSV"}</button>
+          <button className={rt.excel ? "recordingBtn" : ""} title="Escribe los valores en una hoja del libro abierto en Excel (Windows con Excel instalado)" onClick={() => void pollEngine.toggleExcel(def.id).then((error) => onMessage(error ?? (rt.excel ? "Excel en vivo detenido." : `Excel en vivo: hoja «${def.name}».`)))}><Sheet size={15} />{rt.excel ? "Detener Excel" : "Excel en vivo"}</button>
           <label className="inlineCheck" title={bits ? "Escribe con FC15 en vez de FC5" : "Escribe con FC16 aunque sea un solo registro"}>
             <input type="checkbox" checked={forceMultiple} onChange={(event) => setForceMultiple(event.target.checked)} />
             Escribir con {bits ? "FC15" : "FC16"}

@@ -18,6 +18,10 @@ contextBridge.exposeInMainWorld("jwModbus", {
     open: (config) => ipcRenderer.invoke("serial:open", config),
     close: () => ipcRenderer.invoke("serial:close")
   },
+  excel: {
+    write: (request) => ipcRenderer.invoke("excel:write", request),
+    stop: () => ipcRenderer.invoke("excel:stop")
+  },
   connections: {
     open: (request) => ipcRenderer.invoke("connections:open", request),
     close: (id) => ipcRenderer.invoke("connections:close", id),

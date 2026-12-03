@@ -69,6 +69,11 @@ declare global {
         open: (config: SerialPortConfig) => Promise<SerialOperationResult<SerialConnectionState>>;
         close: () => Promise<SerialOperationResult<SerialConnectionState>>;
       };
+      excel?: {
+        /** Writes rows into a sheet of the open Excel workbook (Windows). */
+        write: (request: { sheet: string; rows: Array<Array<string | number | boolean | null>> }) => Promise<SerialOperationResult<{ ok: boolean }>>;
+        stop: () => Promise<SerialOperationResult<{ ok: boolean }>>;
+      };
       connections?: {
         /** Opens the own connection of a poll window (`id` = window id). */
         open: (request: { id: string; config: SerialPortConfig }) => Promise<SerialOperationResult<SerialConnectionState>>;

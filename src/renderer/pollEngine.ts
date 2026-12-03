@@ -57,6 +57,8 @@ export interface PollRuntime {
   logRows: number;
   /** The window's own connection is open. */
   linkConnected: boolean;
+  /** Values are being written to an open Excel workbook. */
+  excel: boolean;
 }
 
 export interface PollWindowState {
@@ -100,6 +102,31 @@ export interface PollActionEvent {
 }
 
 export type ExecuteFn = (command: ModbusCommand) => Promise<SerialOperationResult<RtuMasterActionResult>>;
+
+export type ExcelCell = string | number | boolean | null;
+
+export interface ExcelBackend {
+  write(request: { sheet: string; rows: ExcelCell[][] }): Promise<SerialOperationResult<{ ok: boolean }>>;
+  stop(): Promise<SerialOperationResult<{ ok: boolean }>>;
+}
+
+const EXCEL_MIN_GAP_MS = 500;
+
+/** The sheet written to Excel for one window: title, header and one row per address. */
+export function excelRows(window: PollWindowState, mode: AddressMode, at: Date): ExcelCell[][] {
+  const rows: ExcelCell[][] = [
+    ["JW Modbus Tool", window.def.name, `ID ${window.def.unitId}`, "Última lectura", localTimestamp(at)],
+    ["Dirección", "Alias", "Valor", "Unidad", "Formato"]
+  ];
+  for (const row of pollRows(window, mode)) {
+    if (row.continuation) continue;
+    const unit = window.def.rowScales[row.raw]?.unit ?? "";
+    const plain = unit && row.text.endsWith(unit) ? row.text.slice(0, -unit.length).trim() : row.text;
+    const numeric = typeof row.rawValue === "boolean" ? row.rawValue : /^-?\d+(\.\d+)?(e[+-]?\d+)?$/i.test(plain) ? Number(plain) : plain;
+    rows.push([row.display, row.alias, numeric, unit, row.format]);
+  }
+  return rows;
+}
 
 export interface ConnectionBackend {
   open(request: { id: string; config: SerialPortConfig }): Promise<SerialOperationResult<SerialConnectionState>>;
@@ -169,7 +196,8 @@ function idleRuntime(): PollRuntime {
     timeouts: 0,
     logPath: null,
     logRows: 0,
-    linkConnected: false
+    linkConnected: false,
+    excel: false
   };
 }
 
@@ -257,7 +285,8 @@ export class PollEngine {
     private execute: ExecuteFn | null,
     private files: LogFiles | null,
     private addressMode: () => AddressMode = () => "jw",
-    private connections: ConnectionBackend | null = null
+    private connections: ConnectionBackend | null = null,
+    private excel: ExcelBackend | null = null
   ) {}
 
   setBackend(execute: ExecuteFn | null, files: LogFiles | null, connections: ConnectionBackend | null = null): void {
@@ -278,6 +307,35 @@ export class PollEngine {
     }
     this.setRuntime(id, { linkConnected: true, status: "idle", message: `Conectada a ${linkLabel(window.def.link)}` });
     return null;
+  }
+
+  /** Starts or stops writing this window's values into Excel. Returns an error message or null. */
+  async toggleExcel(id: string): Promise<string | null> {
+    const window = this.windows.get(id);
+    if (!window) return null;
+    if (window.rt.excel) {
+      this.setRuntime(id, { excel: false });
+      if (![...this.windows.values()].some((item) => item.rt.excel)) await this.excel?.stop();
+      return null;
+    }
+    if (!this.excel) return "Abre la app de escritorio para usar Excel";
+    const result = await this.excel.write({ sheet: window.def.name, rows: excelRows(window, this.addressMode(), new Date()) });
+    if (!result.ok) return result.error;
+    this.setRuntime(id, { excel: true });
+    return null;
+  }
+
+  private excelBusy = new Set<string>();
+  private excelLast = new Map<string, number>();
+
+  private pushExcel(id: string, window: PollWindowState, at: Date): void {
+    if (!this.excel || this.excelBusy.has(id) || Date.now() - (this.excelLast.get(id) ?? 0) < EXCEL_MIN_GAP_MS) return;
+    this.excelBusy.add(id);
+    this.excelLast.set(id, Date.now());
+    void this.excel.write({ sheet: window.def.name, rows: excelRows(window, this.addressMode(), at) }).then((result) => {
+      this.excelBusy.delete(id);
+      if (!result.ok && this.windows.get(id)?.rt.excel) this.setRuntime(id, { excel: false, message: result.error });
+    });
   }
 
   async disconnectLink(id: string): Promise<void> {
@@ -554,6 +612,7 @@ export class PollEngine {
     if (outcome.status === "ok" && updated) {
       this.recordHistory(id, updated, at.getTime());
       if (updated.rt.logPath) this.queueLogLine(id, updated);
+      if (updated.rt.excel) this.pushExcel(id, updated, at);
     }
   }
 
@@ -697,5 +756,6 @@ export const pollEngine = new PollEngine(
   typeof window !== "undefined" && window.jwModbus ? (command) => window.jwModbus!.modbus.execute(command) : null,
   typeof window !== "undefined" && window.jwModbus?.files ? window.jwModbus.files : null,
   undefined,
-  typeof window !== "undefined" && window.jwModbus?.connections ? window.jwModbus.connections : null
+  typeof window !== "undefined" && window.jwModbus?.connections ? window.jwModbus.connections : null,
+  typeof window !== "undefined" && window.jwModbus?.excel ? window.jwModbus.excel : null
 );

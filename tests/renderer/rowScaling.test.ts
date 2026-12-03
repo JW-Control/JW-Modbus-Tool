@@ -32,3 +32,19 @@ describe("escalado y alarmas por fila", () => {
     expect(rows[1]).toMatchObject({ text: "7", alarm: null, scaled: false });
   });
 });
+
+import { excelRows, PollEngine } from "../../src/renderer/pollEngine.js";
+
+describe("Excel rows of a poll window", () => {
+  it("writes title, header and numeric values with their unit", () => {
+    const engine = new PollEngine(null, null);
+    const state = engine.add({ name: "Tanque", fc: 3, start: 0, quantity: 3, rowScales: { 1: { gain: 0.1, offset: 0, unit: "bar", decimals: 1, low: null, high: null, bitAlarm: null } } });
+    const window = { ...state, rt: { ...state.rt, values: [5, 123, 65535] } };
+    const rows = excelRows(window, "protocol", new Date(2026, 11, 3, 18, 0, 0));
+    expect(rows[0].slice(0, 2)).toEqual(["JW Modbus Tool", "Tanque"]);
+    expect(rows[1]).toEqual(["Dirección", "Alias", "Valor", "Unidad", "Formato"]);
+    expect(rows[2]).toEqual([0, "", 5, "", "uint16"]);
+    expect(rows[3]).toEqual([1, "", 12.3, "bar", "uint16"]);
+    expect(rows[4][2]).toBe(65535);
+  });
+});
