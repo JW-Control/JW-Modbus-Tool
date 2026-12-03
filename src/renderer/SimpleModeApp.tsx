@@ -50,7 +50,7 @@ import { addressModeLabels, addressModes, isAddressMode, tableOf, toDisplayAddre
 import type { Framing } from "../shared/modbus/adu.js";
 import type { SerialOperationResult, MasterTransport, SerialFraming, TcpFraming } from "../shared/serial/types.js";
 import type { RtuMasterActionResult } from "../shared/modbus/masterActionTypes.js";
-import { isGatewayMiss } from "../shared/modbus/exceptions.js";
+import { SCAN_PROBES, deviceAnswered, functionSupported, normalizeScanSettings, scanIds, type ProbeOutcome, type ScanSettings } from "./scanPlan.js";
 
 const INTERNAL_PORT_LABEL = "Simulador interno (sin COM)";
 
@@ -98,7 +98,7 @@ type Status = "OK" | "Aprobado" | "Error" | "Timeout" | "CRC Error" | "Excepció
 type Fn = "fc1" | "fc2" | "fc3" | "fc4" | "fc6";
 type SessionState = "Limpia" | "Activa sin guardar" | "Guardada" | "Modificada";
 
-interface Device { id: number; name: string; named: boolean; active?: boolean }
+interface Device { id: number; name: string; named: boolean; active?: boolean; functions?: string[] }
 interface PortOption { path: string; label: string; hasMetadata: boolean }
 interface Stats { requests: number; responses: number; errors: number; timeouts: number }
 interface RegisterRow { raw: number; address: string; name: string; value: string; type: string; access: string; status: Status }
@@ -178,6 +178,7 @@ const fnMap: Record<Fn, { short: string; label: string }> = {
 };
 
 const LAST_TCP_HOST_STORAGE_KEY = "jw-modbus-tool.simple.last-tcp-host.v1";
+const SCAN_SETTINGS_STORAGE_KEY = "jw-modbus-tool.simple.scan-settings.v1";
 const ADDRESS_MODE_STORAGE_KEY = "jw-modbus-tool.simple.address-mode.v1";
 
 let rowId = 1;
@@ -199,6 +200,10 @@ export function SimpleModeApp() {
   const [devices, setDevices] = useState<Device[]>([]);
   const [activeId, setActiveId] = useState<number | null>(null);
   const [lastScan, setLastScan] = useState<Date | null>(null);
+  const [scanSettings, setScanSettingsState] = useState<ScanSettings>(() => { try { return normalizeScanSettings(JSON.parse(loadStored(SCAN_SETTINGS_STORAGE_KEY) || "null")); } catch { return normalizeScanSettings(null); } });
+  const [scanProgress, setScanProgress] = useState<{ id: number; done: number; total: number } | null>(null);
+  const scanStopRef = useRef(false);
+  const setScanSettings = (next: Partial<ScanSettings>) => setScanSettingsState((current) => { const merged = normalizeScanSettings({ ...current, ...next }); storeValue(SCAN_SETTINGS_STORAGE_KEY, JSON.stringify(merged)); return merged; });
   const [qFn, setQFn] = useState<Fn>("fc3");
   const [qAddr, setQAddr] = useState(40000);
   const [qQty, setQQty] = useState(6);
@@ -514,37 +519,61 @@ export function SimpleModeApp() {
     return true;
   }
 
+  async function probe(unitId: number, request: Parameters<NonNullable<typeof bridge>["modbus"]["execute"]>[0]["request"], timeoutMs: number): Promise<ProbeOutcome & { value?: RtuMasterActionResult }> {
+    const result = await bridge!.modbus.execute({ unitId, request, timeoutMs });
+    if (!result.ok) return { answered: false };
+    const value = result.value as RtuMasterActionResult;
+    return { answered: true, exceptionCode: value.exception?.exceptionCode, value };
+  }
+
   async function scanDevices() {
     if (!requireReady()) return;
+    if (scanProgress) { scanStopRef.current = true; return; }
+    const settings = normalizeScanSettings(scanSettings);
+    const ids = scanIds(settings);
+    scanStopRef.current = false;
     setBusy(true);
     const found: Device[] = [];
-    const scanRange = Array.from({ length: 10 }, (_, index) => index + 1);
-    for (const id of scanRange) {
+    let asked = 0;
+    for (const [index, id] of ids.entries()) {
+      if (scanStopRef.current) break;
+      setScanProgress({ id, done: index, total: ids.length });
       const started = Date.now();
-      const result = await bridge!.modbus.readHoldingRegisters({ unitId: id, startAddress: 0, quantity: 1, timeoutMs: 250 });
+      const outcome = await probe(id, { fc: 3, startAddress: 0, quantity: 1 }, settings.timeoutMs);
+      asked += 1;
       // Una pasarela TCP contesta 0A/0B por los unit id que no tiene detrás: no es un equipo.
-      const gatewayMiss = result.ok && isGatewayMiss((result.value as { exception?: { exceptionCode: number } }).exception?.exceptionCode);
-      if (result.ok && !gatewayMiss) {
+      if (deviceAnswered(outcome)) {
         const device = createDiscoveredDevice(id);
+        if (settings.detectFunctions) {
+          const supported: string[] = [];
+          for (const item of SCAN_PROBES) {
+            const result = item.label === "FC3" ? outcome : await probe(id, item.request, settings.timeoutMs);
+            if (item.label !== "FC3") asked += 1;
+            if (functionSupported(result)) supported.push(item.label);
+          }
+          device.functions = supported;
+        }
         found.push(device);
-        const action = result.value as { registerValues?: Array<number | boolean> };
-        const values = action.registerValues ?? [];
+        const values = outcome.value?.registerValues ?? [];
         const rows = buildRegisterRows("fc3", 0, values, addressMode);
         const first = toDisplayAddress(addressMode, 3, 0);
-        pushActivity({ ms: Date.now() - started, slave: id, device: device.name, fn: "FC03", fnKey: "fc3", label: "Escaneo detectó respuesta", address: first, range: `${first} / 1 reg`, qty: 1, values: valuesPreview("fc3", 0, values, addressMode), rows, status: "OK" });
+        pushActivity({ ms: Date.now() - started, slave: id, device: device.name, fn: "FC03", fnKey: "fc3", label: outcome.exceptionCode ? `Escaneo: responde con excepción ${outcome.exceptionCode}` : "Escaneo detectó respuesta", address: first, range: `${first} / 1 reg`, qty: 1, values: valuesPreview("fc3", 0, values, addressMode), rows, status: "OK" });
       }
-      
+
       // Añadir Turnaround Delay entre escaneos para evitar colisiones RS485
-      await new Promise(r => setTimeout(r, 60));
+      await new Promise(r => setTimeout(r, transport === "tcp" ? 5 : 60));
     }
-    setStats((current) => ({ ...current, requests: current.requests + scanRange.length, responses: current.responses + found.length }));
+    const stopped = scanStopRef.current;
+    setScanProgress(null);
+    setStats((current) => ({ ...current, requests: current.requests + asked, responses: current.responses + found.length }));
     setDevices(found.map((device, index) => ({ ...device, active: index === 0 })));
     const nextActiveId = found[0]?.id ?? null;
     setActiveId(nextActiveId);
     setQuick([]);
     setLastScan(new Date());
     setBusy(false);
-    setMessage(found.length > 0 ? `${found.length} dispositivo(s) detectados.` : "No se detectaron slaves en el rango 1–10.");
+    const range = `${settings.from}–${settings.to}`;
+    setMessage(`${stopped ? "Escaneo detenido. " : ""}${found.length > 0 ? `${found.length} dispositivo(s) detectados en ${range}.` : `No se detectaron slaves en el rango ${range}.`}`);
   }
 
   async function readRegisters(fn: Fn, unitId: number, displayAddress: number, quantity: number, timeoutMs = timeout) {
@@ -699,10 +728,10 @@ export function SimpleModeApp() {
   function handleMaximize() { bridge?.window?.maximize?.(); }
   function handleClose() { bridge?.window?.close?.(); }
 
-  return <main className="shell"><header className="toolbar" style={{ WebkitAppRegion: "drag" } as React.CSSProperties}><div className="brand"><span>JW</span><div><strong>JW Modbus Tool</strong><em>Modo sencillo</em></div></div><div className="toolbar-actions" style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}><Tool icon={FileText} label="Nuevo" onClick={newSession} /><Tool icon={FolderOpen} label="Abrir" onClick={() => void openSessionFile()} /><Tool icon={Save} label="Guardar" onClick={saveSession} /><i /><Tool icon={Plug} label="Conectar" tone="ok" onClick={connect} /><Tool icon={Unplug} label="Desconectar" tone="danger" onClick={disconnect} /><i /><Tool icon={Search} label="Escanear" onClick={scanDevices} /></div><div className="window-buttons" style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}>{busy && <span>Procesando…</span>}<button onClick={handleMinimize}><Minus size={18} strokeWidth={2} /></button><button onClick={handleMaximize}><Square size={14} strokeWidth={2.5} /></button><button className="close-btn" onClick={handleClose}><X size={18} strokeWidth={2} /></button></div></header><div className="body"><aside className="sidebar"><nav>{nav.map((item) => <button key={item.id} className={view === item.id ? "active" : ""} onClick={() => setView(item.id)}><item.icon size={21} />{item.label}</button>)}</nav><div className="helper"><Info size={18} /><strong>¿Cómo funciona?</strong><p>{message}</p></div><div className="license"><Dot />Licencia MIT<br /><small>Versión {__APP_VERSION__}</small></div></aside><section className="workspace">{view === "devices" && <DevicesView {...{ transport, setTransport, serialFraming, setSerialFraming, host, setHost, tcpPort, setTcpPort, tcpFraming, setTcpFraming, addressMode, setAddressMode, protocolLabel, connectionLabel, ports, port, setPort, refreshPorts, baud, setBaud, dataBits, setDataBits, parity, setParity, stopBits, setStopBits, echo, setEcho, timeout, setTimeoutMs, connected, devices, activeId, activeDevice, selectDevice, scanDevices, lastScan, stats, qFn, setQFn, qAddr, setQAddr, qQty, setQQty, quick, quickRead, activity, connect, disconnect, clearActivity: () => setActivity([]) }} />}{view === "sessions" && <SessionsView {...{ protocolLabel, connectionLabel, transport, sessionName, setSessionName, recentSessions, onNew: newSession, onSave: saveSession, onSaveAs: saveSessionAs, onOpen: openSessionFile, activity, devices, stats, traffic, tests, testsRuntime, connected, port, baud, dataBits, parity, stopBits, activeId, sessionId, sessionFilePath, sessionState, notes, setNotes, renameDevice }} />}{view === "tests" && <NativeTestsView activeSlaveId={activeId} port={port} baud={baud} runtimeState={testsRuntime} resetKey={testsResetKey} onRuntimeStateChange={setTestsRuntime} onMessage={setMessage} onSaveSession={saveSession} isSessionSaved={!!sessionFilePath} />}{view === "registers" && <PollView addressMode={addressMode} connected={connected} activeSlaveId={activeId} onMessage={setMessage} />}{view === "functions" && <FunctionsView addressMode={addressMode} connected={connected} framing={framing} defaultUnitId={activeId ?? 1} timeoutMs={timeout} onResult={recordFunctionResult} onMessage={setMessage} />}{view === "traffic" && <TrafficView traffic={traffic} protocolLabel={protocolLabel} />}{view === "simulator" && <SimulatorView masterPort={port} masterConnected={connected} onMessage={setMessage} />}</section></div><footer className="status"><Dot /><strong>{connected ? "Conectado" : "Inactivo"}</strong><span>{protocolLabel}</span><span>{connectionLabel}</span>{transport === "serial" && port !== INTERNAL_SIMULATOR_PATH ? <><span>{baud}</span><span>{dataBits}{parity === "none" ? "N" : parity[0].toUpperCase()}{stopBits}</span></> : null}<span>{pollWindows.filter((window) => window.rt.running).length} sondeando</span><span>Slave activo ID {activeId ?? "—"}</span><span>{sessionState}</span></footer></main>;
+  return <main className="shell"><header className="toolbar" style={{ WebkitAppRegion: "drag" } as React.CSSProperties}><div className="brand"><span>JW</span><div><strong>JW Modbus Tool</strong><em>Modo sencillo</em></div></div><div className="toolbar-actions" style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}><Tool icon={FileText} label="Nuevo" onClick={newSession} /><Tool icon={FolderOpen} label="Abrir" onClick={() => void openSessionFile()} /><Tool icon={Save} label="Guardar" onClick={saveSession} /><i /><Tool icon={Plug} label="Conectar" tone="ok" onClick={connect} /><Tool icon={Unplug} label="Desconectar" tone="danger" onClick={disconnect} /><i /><Tool icon={Search} label="Escanear" onClick={scanDevices} /></div><div className="window-buttons" style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}>{busy && <span>Procesando…</span>}<button onClick={handleMinimize}><Minus size={18} strokeWidth={2} /></button><button onClick={handleMaximize}><Square size={14} strokeWidth={2.5} /></button><button className="close-btn" onClick={handleClose}><X size={18} strokeWidth={2} /></button></div></header><div className="body"><aside className="sidebar"><nav>{nav.map((item) => <button key={item.id} className={view === item.id ? "active" : ""} onClick={() => setView(item.id)}><item.icon size={21} />{item.label}</button>)}</nav><div className="helper"><Info size={18} /><strong>¿Cómo funciona?</strong><p>{message}</p></div><div className="license"><Dot />Licencia MIT<br /><small>Versión {__APP_VERSION__}</small></div></aside><section className="workspace">{view === "devices" && <DevicesView {...{ transport, setTransport, serialFraming, setSerialFraming, host, setHost, tcpPort, setTcpPort, tcpFraming, setTcpFraming, addressMode, setAddressMode, protocolLabel, connectionLabel, ports, port, setPort, refreshPorts, baud, setBaud, dataBits, setDataBits, parity, setParity, stopBits, setStopBits, echo, setEcho, timeout, setTimeoutMs, connected, devices, activeId, activeDevice, selectDevice, scanDevices, lastScan, scanSettings, setScanSettings, scanProgress, stats, qFn, setQFn, qAddr, setQAddr, qQty, setQQty, quick, quickRead, activity, connect, disconnect, clearActivity: () => setActivity([]) }} />}{view === "sessions" && <SessionsView {...{ protocolLabel, connectionLabel, transport, sessionName, setSessionName, recentSessions, onNew: newSession, onSave: saveSession, onSaveAs: saveSessionAs, onOpen: openSessionFile, activity, devices, stats, traffic, tests, testsRuntime, connected, port, baud, dataBits, parity, stopBits, activeId, sessionId, sessionFilePath, sessionState, notes, setNotes, renameDevice }} />}{view === "tests" && <NativeTestsView activeSlaveId={activeId} port={port} baud={baud} runtimeState={testsRuntime} resetKey={testsResetKey} onRuntimeStateChange={setTestsRuntime} onMessage={setMessage} onSaveSession={saveSession} isSessionSaved={!!sessionFilePath} />}{view === "registers" && <PollView addressMode={addressMode} connected={connected} activeSlaveId={activeId} onMessage={setMessage} />}{view === "functions" && <FunctionsView addressMode={addressMode} connected={connected} framing={framing} defaultUnitId={activeId ?? 1} timeoutMs={timeout} onResult={recordFunctionResult} onMessage={setMessage} />}{view === "traffic" && <TrafficView traffic={traffic} protocolLabel={protocolLabel} />}{view === "simulator" && <SimulatorView masterPort={port} masterConnected={connected} onMessage={setMessage} />}</section></div><footer className="status"><Dot /><strong>{connected ? "Conectado" : "Inactivo"}</strong><span>{protocolLabel}</span><span>{connectionLabel}</span>{transport === "serial" && port !== INTERNAL_SIMULATOR_PATH ? <><span>{baud}</span><span>{dataBits}{parity === "none" ? "N" : parity[0].toUpperCase()}{stopBits}</span></> : null}<span>{pollWindows.filter((window) => window.rt.running).length} sondeando</span><span>Slave activo ID {activeId ?? "—"}</span><span>{sessionState}</span></footer></main>;
 }
 
-function DevicesView(props: { transport: MasterTransport; setTransport: (value: MasterTransport) => void; serialFraming: SerialFraming; setSerialFraming: (value: SerialFraming) => void; host: string; setHost: (value: string) => void; tcpPort: number; setTcpPort: (value: number) => void; tcpFraming: TcpFraming; setTcpFraming: (value: TcpFraming) => void; addressMode: AddressMode; setAddressMode: (value: AddressMode) => void; protocolLabel: string; connectionLabel: string; ports: PortOption[]; port: string; setPort: (value: string) => void; refreshPorts: () => void; baud: number; setBaud: (value: number) => void; dataBits: number; setDataBits: (value: number) => void; parity: string; setParity: (value: string) => void; stopBits: number; setStopBits: (value: number) => void; echo: EchoMode; setEcho: (value: EchoMode) => void; timeout: number; setTimeoutMs: (value: number) => void; connected: boolean; devices: Device[]; activeId: number | null; activeDevice: Device | null; selectDevice: (id: number) => void; scanDevices: () => void; lastScan: Date | null; stats: Stats; qFn: Fn; setQFn: (value: Fn) => void; qAddr: number; setQAddr: (value: number) => void; qQty: number; setQQty: (value: number) => void; quick: RegisterRow[]; quickRead: () => void; activity: ActivityRow[]; connect: () => void; disconnect: () => void; clearActivity: () => void }) {
+function DevicesView(props: { transport: MasterTransport; setTransport: (value: MasterTransport) => void; serialFraming: SerialFraming; setSerialFraming: (value: SerialFraming) => void; host: string; setHost: (value: string) => void; tcpPort: number; setTcpPort: (value: number) => void; tcpFraming: TcpFraming; setTcpFraming: (value: TcpFraming) => void; addressMode: AddressMode; setAddressMode: (value: AddressMode) => void; protocolLabel: string; connectionLabel: string; ports: PortOption[]; port: string; setPort: (value: string) => void; refreshPorts: () => void; baud: number; setBaud: (value: number) => void; dataBits: number; setDataBits: (value: number) => void; parity: string; setParity: (value: string) => void; stopBits: number; setStopBits: (value: number) => void; echo: EchoMode; setEcho: (value: EchoMode) => void; timeout: number; setTimeoutMs: (value: number) => void; connected: boolean; devices: Device[]; activeId: number | null; activeDevice: Device | null; selectDevice: (id: number) => void; scanDevices: () => void; lastScan: Date | null; scanSettings: ScanSettings; setScanSettings: (next: Partial<ScanSettings>) => void; scanProgress: { id: number; done: number; total: number } | null; stats: Stats; qFn: Fn; setQFn: (value: Fn) => void; qAddr: number; setQAddr: (value: number) => void; qQty: number; setQQty: (value: number) => void; quick: RegisterRow[]; quickRead: () => void; activity: ActivityRow[]; connect: () => void; disconnect: () => void; clearActivity: () => void }) {
   const [activityDetail, setActivityDetail] = useState<ActivityRow | null>(null);
 
   return (
@@ -804,6 +833,7 @@ function DevicesView(props: { transport: MasterTransport; setTransport: (value: 
                   </div>
                   <div className="dt-col-type">
                     {isJWPLC ? "Controlador JWPLC" : "Dispositivo Genérico"}
+                    {device.functions ? <small style={{ display: 'block', fontSize: '12px', marginTop: 2 }} title="Funciones que respondió en el escaneo">{device.functions.length ? device.functions.join(" · ") : "Ninguna función de lectura"}</small> : null}
                   </div>
                   <div className="dt-col-status">
                     <div className="dot" style={{ background: '#22c55e', boxShadow: '0 0 5px #22c55e' }}></div> <span style={{color: '#22c55e'}}>En línea</span>
@@ -819,7 +849,7 @@ function DevicesView(props: { transport: MasterTransport; setTransport: (value: 
             Último escaneo: {props.lastScan ? fmt(props.lastScan) : "Nunca"}
           </div>
           <button style={{color: '#0ea5e9', border: 'none', background: 'transparent', cursor: 'pointer', fontSize: '14px', padding: 0}} onClick={props.scanDevices}>
-            [ Escanear ahora
+            {props.scanProgress ? "[ Detener escaneo" : "[ Escanear ahora"}
           </button>
         </div>
       </Card>
@@ -839,7 +869,14 @@ function DevicesView(props: { transport: MasterTransport; setTransport: (value: 
         </div>
         <dl>
           <dt>Dispositivos encontrados</dt><dd>{props.devices.length}</dd>
-          <dt>Rango de escaneo</dt><dd>1 – 10</dd>
+          <dt>Rango de escaneo</dt><dd className="scanRange">
+            <input type="number" min={1} max={255} value={props.scanSettings.from} disabled={!!props.scanProgress} aria-label="Escanear desde el ID" onChange={(event) => props.setScanSettings({ from: Number(event.target.value) })} />
+            <span>–</span>
+            <input type="number" min={1} max={255} value={props.scanSettings.to} disabled={!!props.scanProgress} aria-label="Escanear hasta el ID" onChange={(event) => props.setScanSettings({ to: Number(event.target.value) })} />
+          </dd>
+          <dt>Espera por ID (ms)</dt><dd className="scanRange"><input type="number" min={20} max={10000} step={50} value={props.scanSettings.timeoutMs} disabled={!!props.scanProgress} aria-label="Timeout del escaneo" onChange={(event) => props.setScanSettings({ timeoutMs: Number(event.target.value) })} /></dd>
+          <dt>Detectar funciones</dt><dd><input type="checkbox" checked={props.scanSettings.detectFunctions} disabled={!!props.scanProgress} aria-label="Detectar funciones soportadas" onChange={(event) => props.setScanSettings({ detectFunctions: event.target.checked })} /></dd>
+          {props.scanProgress ? <><dt>Escaneando</dt><dd>ID {props.scanProgress.id} · {props.scanProgress.done}/{props.scanProgress.total}</dd></> : null}
           <dt>Último escaneo</dt><dd>{props.lastScan ? <><Status status="OK" /><small>{fmt(props.lastScan)}</small></> : "—"}</dd>
           <dt>Rol</dt><dd><Monitor size={15} /> PC Master</dd>
         </dl>

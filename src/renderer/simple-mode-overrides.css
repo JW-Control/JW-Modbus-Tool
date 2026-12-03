@@ -1981,3 +1981,8 @@ select { padding-right: 28px !important; }
   margin: 0;
   display: block;
 }
+
+/* Escaneo con rango libre (0.3) */
+.devices .summary dd.scanRange { gap: 6px; }
+.devices .summary dd.scanRange input { width: 72px; min-height: 28px; padding: 0 6px; text-align: right; }
+.devices .summary dd input[type="checkbox"] { width: 18px; min-height: 18px; }
