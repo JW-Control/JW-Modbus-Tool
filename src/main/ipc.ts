@@ -40,6 +40,7 @@ import type { SerialPortConfig } from "../shared/serial/types.js";
 import type {
   AddVirtualDeviceRequest,
   SetVirtualFaultsRequest,
+  SetVirtualGeneratorsRequest,
   SetVirtualValueRequest,
   SlaveTcpConfig,
   VirtualDeviceConfig
@@ -144,6 +145,9 @@ export function registerIpcHandlers(): void {
   );
   ipcMain.handle("slave:setValue", async (_event, request: SetVirtualValueRequest) =>
     toSerialResult(async () => slaveSimulator.setValue(request))
+  );
+  ipcMain.handle("slave:setGenerators", async (_event, request: SetVirtualGeneratorsRequest) =>
+    toSerialResult(async () => slaveSimulator.setGenerators(request))
   );
   ipcMain.handle("slave:setFaults", async (_event, request: SetVirtualFaultsRequest) =>
     toSerialResult(async () => slaveSimulator.setFaults(request))

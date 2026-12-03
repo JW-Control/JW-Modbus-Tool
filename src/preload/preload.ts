@@ -42,6 +42,7 @@ contextBridge.exposeInMainWorld("jwModbus", {
     getDevice: (unitId: unknown) => ipcRenderer.invoke("slave:getDevice", unitId),
     setValue: (request: unknown) => ipcRenderer.invoke("slave:setValue", request),
     setFaults: (request: unknown) => ipcRenderer.invoke("slave:setFaults", request),
+    setGenerators: (request: unknown) => ipcRenderer.invoke("slave:setGenerators", request),
     exportDevices: () => ipcRenderer.invoke("slave:exportDevices"),
     getTraffic: () => ipcRenderer.invoke("slave:getTraffic"),
     clearTraffic: () => ipcRenderer.invoke("slave:clearTraffic"),

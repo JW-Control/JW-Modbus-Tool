@@ -13,7 +13,36 @@ export interface VirtualDeviceSizes {
 export type VirtualDeviceLabels = Partial<Record<SlaveTable, string[]>>;
 
 /** How a virtual device misbehaves, to exercise the master's error handling. */
-export type VirtualFaultMode = "none" | "no-response" | "bad-crc" | "exception";
+export type VirtualFaultMode =
+  | "none"
+  | "no-response"
+  | "bad-crc"
+  | "exception"
+  /** Sends only part of the response: the master should report a timeout or an incomplete frame. */
+  | "truncated"
+  /** Answers with another unit id (the next one). */
+  | "wrong-unit"
+  /** Byte count and data one value short of what was asked (FC01–04, FC23). */
+  | "wrong-count";
+
+export const virtualFaultModes: readonly VirtualFaultMode[] = ["none", "no-response", "bad-crc", "exception", "truncated", "wrong-unit", "wrong-count"];
+
+export type VirtualGeneratorKind = "ramp" | "sine" | "random" | "toggle" | "copy";
+
+/** Changes one value of a virtual device by itself, so the master sees live data. */
+export interface VirtualValueGenerator {
+  table: SlaveTable;
+  address: number;
+  kind: VirtualGeneratorKind;
+  /** Lowest and highest value. Registers accept -32768..65535 (negatives are stored as two's complement). */
+  min: number;
+  max: number;
+  /** Ramp and sine: one full cycle. Random and toggle: time between changes. */
+  periodMs: number;
+  /** "copy": value to follow, in the same device. */
+  sourceTable?: SlaveTable;
+  sourceAddress?: number;
+}
 
 export type VirtualExceptionCode = 1 | 2 | 3 | 4;
 
@@ -33,6 +62,7 @@ export interface VirtualDeviceSummary {
   labels: VirtualDeviceLabels;
   faults: VirtualDeviceFaults;
   requests: number;
+  generators: VirtualValueGenerator[];
 }
 
 export interface VirtualDeviceValues {
@@ -52,6 +82,8 @@ export interface VirtualDeviceConfig {
   labels: VirtualDeviceLabels;
   faults: VirtualDeviceFaults;
   values: VirtualDeviceValues;
+  /** Missing in sessions saved before 0.3. */
+  generators?: VirtualValueGenerator[];
 }
 
 export interface SlaveSimulatorSettings {
@@ -153,6 +185,11 @@ export interface SetVirtualValueRequest {
   table: SlaveTable;
   address: number;
   value: number | boolean;
+}
+
+export interface SetVirtualGeneratorsRequest {
+  unitId: number;
+  generators: VirtualValueGenerator[];
 }
 
 export interface SetVirtualFaultsRequest {

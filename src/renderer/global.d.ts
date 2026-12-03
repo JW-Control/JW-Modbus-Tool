@@ -29,6 +29,7 @@ import type {
 import type {
   AddVirtualDeviceRequest,
   SetVirtualFaultsRequest,
+  SetVirtualGeneratorsRequest,
   SetVirtualValueRequest,
   SlaveSimulatorEvent,
   SlaveSimulatorState,
@@ -110,6 +111,7 @@ declare global {
         getDevice: (unitId: number) => Promise<SerialOperationResult<VirtualDeviceSnapshot>>;
         setValue: (request: SetVirtualValueRequest) => Promise<SerialOperationResult<VirtualDeviceSnapshot>>;
         setFaults: (request: SetVirtualFaultsRequest) => Promise<SerialOperationResult<SlaveSimulatorState>>;
+        setGenerators: (request: SetVirtualGeneratorsRequest) => Promise<SerialOperationResult<SlaveSimulatorState>>;
         exportDevices: () => Promise<SerialOperationResult<VirtualDeviceConfig[]>>;
         getTraffic: () => Promise<SerialOperationResult<SlaveTrafficEntry[]>>;
         clearTraffic: () => Promise<SerialOperationResult<void>>;

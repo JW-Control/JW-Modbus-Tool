@@ -1,4 +1,4 @@
-import { formatAdu } from "../../shared/modbus/adu.js";
+import { expectedAduLength, formatAdu } from "../../shared/modbus/adu.js";
 import { diagnosticSubFunctionName, functionCodeName } from "../../shared/modbus/functionCodes.js";
 import { exceptionCodeName } from "../../shared/modbus/exceptions.js";
 import { decodeResponsePdu, encodeRequestPdu, type ModbusRequest } from "../../shared/modbus/pdu.js";
@@ -92,6 +92,12 @@ export async function sendRawFrame(command: RawFrameCommand): Promise<RtuMasterA
 function interpret(unitId: number, request: ModbusRequest, transaction: MasterTransaction): RtuMasterActionResult {
   const { parsed } = transaction;
   const base = baseResult(unitId, transaction, parsed.pdu[0] ?? request.fc);
+  const expected = expectedAduLength(transaction.framing, transaction.response, "response");
+
+  if (expected !== null && transaction.response.length < expected) {
+    const message = `Trama incompleta: llegaron ${transaction.response.length} de ${expected} bytes`;
+    return { ...base, crcOk: false, checkError: message, summary: message };
+  }
 
   if (!parsed.checkOk) {
     return { ...base, summary: parsed.checkError === "Error de LRC" ? "LRC error in response" : parsed.checkError === "Error de CRC" ? "CRC error in response" : parsed.checkError ?? "Invalid frame" };
