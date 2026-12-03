@@ -99,12 +99,12 @@
 .pollRows { overflow: auto; max-height: calc(100vh - 430px); min-height: 160px; }
 .ptr {
   display: grid;
-  grid-template-columns: 90px minmax(80px, 1fr) 140px minmax(110px, 1fr) 76px 46px;
+  grid-template-columns: 90px minmax(80px, 1fr) 140px minmax(110px, 1fr) 76px 46px 52px;
   align-items: center;
   min-height: 34px;
   border-bottom: 1px solid #2d5c7545;
 }
-.ptr.bits { grid-template-columns: 90px minmax(80px, 1fr) minmax(110px, 1fr) 56px 46px; }
+.ptr.bits { grid-template-columns: 90px minmax(80px, 1fr) minmax(110px, 1fr) 56px 46px 52px; }
 .ptr > span { padding: 3px 8px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ptr.phead { background: #ffffff08; color: var(--muted); font-size: .8rem; position: sticky; top: 0; }
 .ptr.cont { color: var(--muted); }
@@ -178,3 +178,19 @@
 /* Conexión: transporte y formato */
 .connect .segmented-control button.active { border-color: var(--cyan); background: #00bfff18; color: var(--text); }
 .connect .field input[type="text"] { min-width: 0; }
+
+/* Escala, unidad y alarma por fila (0.3) */
+.ptr .scaleBtn { min-height: 24px; height: 24px; width: 28px; padding: 0; color: var(--muted); }
+.ptr .scaleBtn.on { color: var(--cyan); border-color: #00bfff66; }
+.ptr.alarm-low .pval, .ptr.alarm-high .pval, .ptr.alarm-bit .pval { color: #fff; }
+.ptr.alarm-high { background: #ff52522b; box-shadow: inset 3px 0 0 var(--red); }
+.ptr.alarm-low { background: #ffab2526; box-shadow: inset 3px 0 0 var(--orange); }
+.ptr.alarm-bit { background: #ff52522b; box-shadow: inset 3px 0 0 var(--red); }
+.ptr.alarm-high .scaleBtn, .ptr.alarm-bit .scaleBtn { color: var(--red); }
+.ptr.alarm-low .scaleBtn { color: var(--orange); }
+.scaleEditor { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: end; padding: 10px 12px; border-bottom: 1px solid #2d5c75; background: #00bfff0a; }
+.scaleEditor label { display: grid; gap: 3px; font-size: .78rem; color: var(--muted); }
+.scaleEditor input, .scaleEditor select { width: 104px; min-height: 30px; }
+.scaleEditor .scaleActions { display: flex; gap: 6px; }
+.scaleEditor .scaleActions button { min-height: 30px; }
+.scaleEditor small { flex-basis: 100%; }

@@ -1,8 +1,8 @@
 // Vista Registros: varias ventanas de sondeo en paralelo, cada una con su
 // slave, función, bloque, intervalo y formato de datos. Doble clic en un
 // valor para escribirlo; casilla de gráfica para trazarlo; registro a CSV.
-import { useEffect, useMemo, useState, useSyncExternalStore, type KeyboardEvent } from "react";
-import { CircleDot, FileDown, Info, Pause, Play, Plus, RefreshCw, Square, Trash2 } from "lucide-react";
+import { Fragment, useEffect, useMemo, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { Bell, CircleDot, FileDown, Info, Pause, Play, Plus, RefreshCw, SlidersHorizontal, Square, Trash2 } from "lucide-react";
 import {
   MIN_POLL_INTERVAL_MS,
   isBitFunction,
@@ -24,6 +24,7 @@ import {
   type ByteOrder,
   type RegisterFormat
 } from "../shared/modbus/dataFormats.js";
+import { DEFAULT_ROW_SCALE, isNeutralScale, sanitizeRowScale, type RowScale } from "./rowScaling.js";
 import "./poll.css";
 
 const SERIES_COLORS = ["#00c8ff", "#69d945", "#ffab25", "#a66cff", "#ff5252", "#ff6fb5", "#3ee0c5", "#f5e663"];
@@ -105,6 +106,7 @@ function PollWindow({ window, addressMode, connected, onMessage }: { window: Pol
   const [startText, setStartText] = useState(() => String(toDisplayAddress(addressMode, def.fc, def.start)));
   const [startError, setStartError] = useState<string | null>(null);
   const [writing, setWriting] = useState(false);
+  const [scaling, setScaling] = useState<number | null>(null);
 
   useEffect(() => {
     setStartText(String(toDisplayAddress(addressMode, def.fc, def.start)));
@@ -156,6 +158,14 @@ function PollWindow({ window, addressMode, connected, onMessage }: { window: Pol
 
   function toggleChart(raw: number) {
     update({ charted: def.charted.includes(raw) ? def.charted.filter((value) => value !== raw) : [...def.charted, raw] });
+  }
+
+  function setRowScale(raw: number, scale: RowScale | null) {
+    const rowScales = { ...def.rowScales };
+    const clean = scale ? sanitizeRowScale(scale) : null;
+    if (!clean || isNeutralScale(clean)) delete rowScales[raw];
+    else rowScales[raw] = clean;
+    update({ rowScales });
   }
 
   function setRowFormat(raw: number, format: RegisterFormat) {
@@ -222,11 +232,12 @@ function PollWindow({ window, addressMode, connected, onMessage }: { window: Pol
 
       <div className="pollTable card">
         <div className={`ptr phead ${bits ? "bits" : ""}`}>
-          <span>Dirección</span><span>Alias</span>{bits ? null : <span>Formato</span>}<span>Valor</span><span>Hex</span><span title="Graficar">Gráf.</span>
+          <span>Dirección</span><span>Alias</span>{bits ? null : <span>Formato</span>}<span>Valor</span><span>Hex</span><span title="Graficar">Gráf.</span><span title="Escala, unidad y alarma">Escala</span>
         </div>
         <div className="pollRows">
           {rows.map((row) => (
-            <div key={row.raw} className={`ptr ${bits ? "bits" : ""} ${row.continuation ? "cont" : ""}`}>
+            <Fragment key={row.raw}>
+            <div className={`ptr ${bits ? "bits" : ""} ${row.continuation ? "cont" : ""} ${row.alarm ? `alarm-${row.alarm}` : ""}`}>
               <span className="paddr">{row.display}</span>
               <span><input className="alias" value={def.aliases[row.raw] ?? ""} placeholder="—" onChange={(event) => update({ aliases: withAlias(def.aliases, row.raw, event.target.value) })} /></span>
               {bits ? null : (
@@ -245,7 +256,14 @@ function PollWindow({ window, addressMode, connected, onMessage }: { window: Pol
               </span>
               <span className="phex">{hexOf(row.rawValue)}</span>
               <span>{row.continuation ? null : <input type="checkbox" checked={def.charted.includes(row.raw)} onChange={() => toggleChart(row.raw)} />}</span>
+              <span>{row.continuation ? null : (
+                <button className={`ghost iconOnly scaleBtn ${def.rowScales[row.raw] ? "on" : ""}`} title={def.rowScales[row.raw] ? "Escala o alarma configurada: editar" : "Escala, unidad y alarma"} onClick={() => setScaling(scaling === row.raw ? null : row.raw)}>
+                  {row.alarm ? <Bell size={13} /> : <SlidersHorizontal size={13} />}
+                </button>
+              )}</span>
             </div>
+            {scaling === row.raw ? <ScaleEditor bits={bits} scale={def.rowScales[row.raw] ?? DEFAULT_ROW_SCALE} onSave={(scale) => { setRowScale(row.raw, scale); setScaling(null); }} onClear={() => { setRowScale(row.raw, null); setScaling(null); }} onClose={() => setScaling(null)} /> : null}
+            </Fragment>
           ))}
         </div>
       </div>
@@ -347,4 +365,53 @@ function fmtNumber(value: number): string {
   if (Number.isInteger(value)) return String(value);
   const abs = Math.abs(value);
   return value.toFixed(abs >= 100 ? 1 : abs >= 1 ? 2 : 4);
+}
+
+/** Inline editor for a row's scaling (value = raw × gain + offset), unit and alarm limits. */
+function ScaleEditor({ bits, scale, onSave, onClear, onClose }: { bits: boolean; scale: RowScale; onSave: (scale: RowScale) => void; onClear: () => void; onClose: () => void }) {
+  const [draft, setDraft] = useState(() => ({
+    gain: String(scale.gain),
+    offset: String(scale.offset),
+    unit: scale.unit,
+    decimals: scale.decimals === null ? "" : String(scale.decimals),
+    low: scale.low === null ? "" : String(scale.low),
+    high: scale.high === null ? "" : String(scale.high),
+    bitAlarm: scale.bitAlarm ?? ""
+  }));
+  const set = (key: keyof typeof draft) => (event: { target: { value: string } }) => setDraft((current) => ({ ...current, [key]: event.target.value }));
+  const num = (text: string) => text.trim().replace(",", ".");
+  const save = () => onSave(sanitizeRowScale({
+    gain: Number(num(draft.gain) || "1"),
+    offset: Number(num(draft.offset) || "0"),
+    unit: draft.unit.trim(),
+    decimals: draft.decimals === "" ? null : Number(draft.decimals),
+    low: draft.low === "" ? null : Number(num(draft.low)),
+    high: draft.high === "" ? null : Number(num(draft.high)),
+    bitAlarm: draft.bitAlarm === "on" || draft.bitAlarm === "off" ? draft.bitAlarm : null
+  }));
+
+  return (
+    <div className="scaleEditor" onKeyDown={(event) => { if (event.key === "Enter") save(); if (event.key === "Escape") onClose(); }}>
+      {bits ? (
+        <label><span>Alarma si el bit está</span>
+          <select value={draft.bitAlarm} onChange={set("bitAlarm")}><option value="">Sin alarma</option><option value="on">ON</option><option value="off">OFF</option></select>
+        </label>
+      ) : (
+        <>
+          <label title="valor = crudo × ganancia + desplazamiento"><span>Ganancia</span><input value={draft.gain} onChange={set("gain")} /></label>
+          <label><span>Desplazamiento</span><input value={draft.offset} onChange={set("offset")} /></label>
+          <label><span>Unidad</span><input value={draft.unit} placeholder="bar, °C, %" onChange={set("unit")} /></label>
+          <label><span>Decimales</span><input type="number" min={0} max={6} value={draft.decimals} placeholder="auto" onChange={set("decimals")} /></label>
+          <label><span>Alarma bajo</span><input value={draft.low} placeholder="—" onChange={set("low")} /></label>
+          <label><span>Alarma alto</span><input value={draft.high} placeholder="—" onChange={set("high")} /></label>
+        </>
+      )}
+      <div className="scaleActions">
+        <button className="primary" onClick={save}>Aplicar</button>
+        <button onClick={onClear}>Quitar</button>
+        <button className="ghost" onClick={onClose}>Cerrar</button>
+      </div>
+      {bits ? null : <small>Valor mostrado = crudo × ganancia + desplazamiento. Al escribir se usa la cuenta inversa.</small>}
+    </div>
+  );
 }

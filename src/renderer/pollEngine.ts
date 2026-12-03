@@ -13,6 +13,7 @@ import {
 } from "../shared/modbus/dataFormats.js";
 import type { SerialOperationResult } from "../shared/serial/types.js";
 import { toDisplayAddress, type AddressMode, type TableFn } from "./addressing.js";
+import { alarmOf, bitAlarmOf, formatScaled, isNeutralScale, sanitizeRowScale, scaleValue, unscaleValue, type RowAlarm, type RowScale } from "./rowScaling.js";
 
 export type PollFunction = 1 | 2 | 3 | 4;
 export type PollStatus = "idle" | "ok" | "timeout" | "error" | "exception" | "crc";
@@ -32,6 +33,8 @@ export interface PollDefinition {
   /** Per-address format, overriding `format`. Keys are protocol addresses. */
   rowFormats: Record<number, RegisterFormat>;
   aliases: Record<number, string>;
+  /** Per-address scaling to engineering units and alarm limits. */
+  rowScales: Record<number, RowScale>;
   /** Protocol addresses drawn on the chart. */
   charted: number[];
 }
@@ -70,6 +73,9 @@ export interface PollRow {
   /** This address is the 2nd-4th register of a 32/64-bit value that starts above. */
   continuation: boolean;
   writable: boolean;
+  /** The value is shown scaled (engineering units). */
+  scaled: boolean;
+  alarm: RowAlarm;
 }
 
 export interface TrendPoint {
@@ -122,6 +128,7 @@ export function defaultPollDefinition(id: string, unitId = 1): PollDefinition {
     byteOrder: "ABCD",
     rowFormats: {},
     aliases: {},
+    rowScales: {},
     charted: []
   };
 }
@@ -170,13 +177,15 @@ export function pollRows(window: PollWindowState, mode: AddressMode): PollRow[] 
         text: value === null ? "—" : value ? "ON" : "OFF",
         rawValue: value,
         continuation: false,
-        writable: def.fc === 1
+        writable: def.fc === 1,
+        scaled: false,
+        alarm: value === null ? null : bitAlarmOf(Boolean(value), def.rowScales[raw])
       });
       continue;
     }
 
     if (index <= coveredUntil) {
-      rows.push({ raw, display, alias, format: "uint16", text: "↳", rawValue: value, continuation: true, writable: false });
+      rows.push({ raw, display, alias, format: "uint16", text: "↳", rawValue: value, continuation: true, writable: false, scaled: false, alarm: null });
       continue;
     }
 
@@ -185,14 +194,26 @@ export function pollRows(window: PollWindowState, mode: AddressMode): PollRow[] 
     const fits = index + size <= def.quantity;
     let text = "—";
 
+    const scale = def.rowScales[raw];
+    let scaled = false;
+    let alarm: RowAlarm = null;
+
     if (values && fits) {
-      text = decodeRegisters(values.slice(index, index + size) as number[], format, def.byteOrder);
+      const slice = values.slice(index, index + size) as number[];
+      text = decodeRegisters(slice, format, def.byteOrder);
+      const numeric = scale ? numericValue(slice, format, def.byteOrder) : null;
+      if (scale && numeric !== null) {
+        const engineering = scaleValue(numeric, scale);
+        text = formatScaled(engineering, scale);
+        alarm = alarmOf(engineering, scale);
+        scaled = true;
+      }
     } else if (values && !fits) {
       text = "falta registro";
     }
 
     if (fits && size > 1) coveredUntil = index + size - 1;
-    rows.push({ raw, display, alias, format, text, rawValue: value, continuation: false, writable: def.fc === 3 && fits });
+    rows.push({ raw, display, alias, format, text, rawValue: value, continuation: false, writable: def.fc === 3 && fits, scaled, alarm });
   }
 
   return rows;
@@ -327,7 +348,7 @@ export class PollEngine {
         request = options.forceMultiple ? { fc: 15, startAddress: raw, values: [value] } : { fc: 5, address: raw, value };
       } else if (def.fc === 3) {
         const format = def.rowFormats[raw] ?? def.format;
-        const registers = encodeValue(input, format, def.byteOrder);
+        const registers = encodeValue(rawInput(input, def.rowScales[raw], format), format, def.byteOrder);
         request = registers.length === 1 && !options.forceMultiple
           ? { fc: 6, address: raw, value: registers[0] }
           : { fc: 16, startAddress: raw, values: registers };
@@ -376,13 +397,21 @@ export class PollEngine {
   private csvHeader(window: PollWindowState): string {
     const mode = this.addressMode();
     const rows = pollRows(window, mode).filter((row) => !row.continuation);
-    const columns = rows.map((row) => csvCell(row.alias ? `${row.display} ${row.alias}` : String(row.display)));
+    const columns = rows.map((row) => {
+      const unit = window.def.rowScales[row.raw]?.unit;
+      const name = row.alias ? `${row.display} ${row.alias}` : String(row.display);
+      return csvCell(unit ? `${name} [${unit}]` : name);
+    });
     return `${["Fecha y hora", ...columns].join(";")}\r\n`;
   }
 
   private queueLogLine(id: string, window: PollWindowState): void {
     const rows = pollRows(window, this.addressMode()).filter((row) => !row.continuation);
-    const cells = rows.map((row) => csvCell(row.text.replace(/^(-?\d+)\.(\d+)$/, "$1,$2")));
+    const cells = rows.map((row) => {
+      const unit = window.def.rowScales[row.raw]?.unit;
+      const text = unit && row.text.endsWith(` ${unit}`) ? row.text.slice(0, -unit.length - 1) : row.text;
+      return csvCell(text.replace(/^(-?\d+)\.(\d+)$/, "$1,$2"));
+    });
     const line = `${[localTimestamp(new Date()), ...cells].join(";")}\r\n`;
     const buffer = this.logBuffers.get(id) ?? [];
     buffer.push(line);
@@ -480,6 +509,8 @@ export class PollEngine {
         const format = def.rowFormats[raw] ?? def.format;
         const size = registersPerValue(format);
         value = index + size <= rt.values.length ? numericValue(rt.values.slice(index, index + size) as number[], format, def.byteOrder) : null;
+        const scale = def.rowScales[raw];
+        if (value !== null && scale) value = scaleValue(value, scale);
       }
       if (value === null) continue;
       const points = (perAddress.get(raw) ?? []).filter((point) => at - point.at <= HISTORY_MS);
@@ -535,8 +566,27 @@ function sanitize(def: PollDefinition): PollDefinition {
     timeoutMs: clampInt(def.timeoutMs, 50, 60_000, 1000),
     rowFormats: { ...def.rowFormats },
     aliases: { ...def.aliases },
+    rowScales: sanitizeRowScales(def.rowScales),
     charted: [...new Set(def.charted)].filter((raw) => raw >= start && raw < start + quantity)
   };
+}
+
+function sanitizeRowScales(input: Record<number, RowScale> | undefined): Record<number, RowScale> {
+  const out: Record<number, RowScale> = {};
+  for (const [key, value] of Object.entries(input ?? {})) {
+    const scale = sanitizeRowScale(value);
+    if (!isNeutralScale(scale)) out[Number(key)] = scale;
+  }
+  return out;
+}
+
+/** What the user typed, in engineering units, back to the raw value to encode. */
+export function rawInput(input: string, scale: RowScale | undefined, format: RegisterFormat): string {
+  if (!scale || (scale.gain === 1 && scale.offset === 0)) return input.replace(scale?.unit ? scale.unit : "\u0000", "").trim();
+  const typed = Number(input.replace(scale.unit || "\u0000", "").trim().replace(",", "."));
+  if (!Number.isFinite(typed)) throw new RangeError(scale.unit ? `Escribe un número en ${scale.unit}` : "Escribe un número");
+  const raw = unscaleValue(typed, scale);
+  return format === "float32" || format === "float64" ? String(raw) : String(Math.round(raw));
 }
 
 function clampInt(value: unknown, min: number, max: number, fallback: number): number {
