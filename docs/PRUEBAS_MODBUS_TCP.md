@@ -30,8 +30,14 @@ python scripts/tcp/pymodbus-server.py --port 5503 --framing rtu
 node scripts/tcp/tcp-interop.mjs --port 5503 --framing rtu
 ```
 
+Solo existe el unit id 1; los demás no responden, como el JWPLC. Con
+`--pasarela` contestan la excepción 0B, como una pasarela TCP/RS-485 sin
+equipo detrás: el escaneo de la app debe mostrar igual solo el ID 1.
+
 Resultado 03/12/2026 (pymodbus 3.16.2): MBAP 215/215 pasos OK, RTU sobre TCP
-65/65 pasos OK.
+65/65 pasos OK. App empaquetada (Linux, pestaña TCP / Ethernet): escaneo
+encuentra solo el ID 1 en modo directo y en modo pasarela, y la lectura
+rápida FC3 devuelve los valores del servidor.
 
 En Windows el mismo servidor sirve para probar la app empaquetada: con el
 servidor corriendo, conectar en **TCP / Ethernet** a `127.0.0.1`, puerto

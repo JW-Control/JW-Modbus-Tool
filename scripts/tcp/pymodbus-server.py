@@ -4,7 +4,11 @@
 # comprobar que el master de la app habla Modbus TCP estándar.
 #
 #   pip install pymodbus
-#   python scripts/tcp/pymodbus-server.py [--port 5502] [--framing socket|rtu]
+#   python scripts/tcp/pymodbus-server.py [--port 5502] [--framing socket|rtu] [--pasarela]
+#
+# Solo existe el unit id 1. Por defecto los demás no responden (como el JWPLC
+# con JWPLC_ModbusTCP); con --pasarela responden la excepción 0B, como una
+# pasarela TCP/RS-485 sin equipo detrás de ese id.
 #
 # Memoria del unit id 1:
 #   coils 0..15 = 1,0,1,0...   discretas 0..15 = 0,1,0,1...
@@ -16,6 +20,7 @@ import asyncio
 from pymodbus import FramerType
 from pymodbus.datastore import (ModbusDeviceContext, ModbusSequentialDataBlock,
                                 ModbusServerContext)
+from pymodbus.pdu import ExceptionResponse
 from pymodbus.pdu.device import ModbusDeviceIdentification
 from pymodbus.server import StartAsyncTcpServer
 
@@ -30,6 +35,7 @@ async def main():
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=5502)
     parser.add_argument("--framing", choices=["socket", "rtu"], default="socket")
+    parser.add_argument("--pasarela", action="store_true")
     args = parser.parse_args()
 
     device = ModbusDeviceContext(
@@ -46,7 +52,28 @@ async def main():
     })
     framer = FramerType.SOCKET if args.framing == "socket" else FramerType.RTU
     print(f"Servidor Modbus TCP ({args.framing}) en {args.host}:{args.port}", flush=True)
-    await StartAsyncTcpServer(context=context, identity=identity, address=(args.host, args.port), framer=framer)
+    def as_gateway(sending, pdu):
+        # pymodbus contesta 04 por un unit id que no tiene; una pasarela contesta 0B.
+        if sending and args.pasarela and pdu.dev_id != 1 and isinstance(pdu, ExceptionResponse):
+            pdu.exception_code = 0x0B
+        return pdu
+
+    def silent_for_others(sending, data):
+        # Sin --pasarela, un unit id que no existe no recibe respuesta (timeout).
+        if sending and not args.pasarela and data:
+            unit = data[6] if args.framing == "socket" and len(data) > 6 else data[0]
+            if unit != 1:
+                return b""
+        return data
+
+    await StartAsyncTcpServer(
+        context=context,
+        identity=identity,
+        address=(args.host, args.port),
+        framer=framer,
+        trace_pdu=as_gateway,
+        trace_packet=silent_for_others,
+    )
 
 
 if __name__ == "__main__":

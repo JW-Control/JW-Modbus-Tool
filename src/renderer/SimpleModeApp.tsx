@@ -50,6 +50,7 @@ import { addressModeLabels, addressModes, isAddressMode, tableOf, toDisplayAddre
 import type { Framing } from "../shared/modbus/adu.js";
 import type { SerialOperationResult, MasterTransport, SerialFraming, TcpFraming } from "../shared/serial/types.js";
 import type { RtuMasterActionResult } from "../shared/modbus/masterActionTypes.js";
+import { isGatewayMiss } from "../shared/modbus/exceptions.js";
 
 const INTERNAL_PORT_LABEL = "Simulador interno (sin COM)";
 
@@ -521,7 +522,9 @@ export function SimpleModeApp() {
     for (const id of scanRange) {
       const started = Date.now();
       const result = await bridge!.modbus.readHoldingRegisters({ unitId: id, startAddress: 0, quantity: 1, timeoutMs: 250 });
-      if (result.ok) {
+      // Una pasarela TCP contesta 0A/0B por los unit id que no tiene detrás: no es un equipo.
+      const gatewayMiss = result.ok && isGatewayMiss((result.value as { exception?: { exceptionCode: number } }).exception?.exceptionCode);
+      if (result.ok && !gatewayMiss) {
         const device = createDiscoveredDevice(id);
         found.push(device);
         const action = result.value as { registerValues?: Array<number | boolean> };

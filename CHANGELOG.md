@@ -27,6 +27,7 @@ All notable changes to JW Modbus Tool will be documented in this file.
 
 ### Fixed
 
+- Scanning through a Modbus TCP gateway no longer lists every unit id: answers with exception 0A or 0B (no device behind that id) are not counted as devices, and both exceptions have their own name.
 - `start-dev.bat` and `build-portable.bat` no longer close after `npm install` (missing `call`), and `start-dev.bat` downloads the Electron binary when npm skipped it.
 - `preload.cjs` (the file the app loads) now exposes the same IPC channels as `preload.ts`; a test keeps them in sync.
 
