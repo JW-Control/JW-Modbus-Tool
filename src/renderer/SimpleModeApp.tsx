@@ -45,6 +45,7 @@ import { INTERNAL_SIMULATOR_PATH } from "../shared/serial/types.js";
 import { defaultEchoMode, echoModeLabels, isEchoMode, type EchoMode } from "../shared/serial/echoFilter.js";
 import { PollView } from "./PollView.js";
 import { FunctionsView } from "./FunctionsView.js";
+import { FrameDecoderPanel } from "./FrameDecoderPanel.js";
 import { pollEngine, type PollActionEvent, type PollDefinition, type PollStatus } from "./pollEngine.js";
 import { addressModeLabels, addressModes, isAddressMode, tableOf, toDisplayAddress, toProtocolAddress, type AddressMode } from "./addressing.js";
 import type { Framing } from "../shared/modbus/adu.js";
@@ -103,9 +104,9 @@ interface PortOption { path: string; label: string; hasMetadata: boolean }
 interface Stats { requests: number; responses: number; errors: number; timeouts: number }
 interface RegisterRow { raw: number; address: string; name: string; value: string; type: string; access: string; status: Status }
 interface ActivityRow { id: number; at: Date; ms: number; slave: number | "—"; device: string; fn: string; fnKey: Fn; label: string; address: number; range: string; qty: number | "—"; values: string; rows: RegisterRow[]; status: Status }
-interface TrafficRow { id: number; dir: "up" | "down"; at: Date; route: string; slave: number; type: "Petición" | "Respuesta"; fn: string; status: Status; summary: string; ms?: number }
+interface TrafficRow { id: number; dir: "up" | "down"; at: Date; route: string; slave: number; type: "Petición" | "Respuesta"; fn: string; status: Status; summary: string; ms?: number; hex?: string }
 interface TestRow { enabled: boolean; step: number; slave: number; device: string; fn: Fn; label: string; address: number; amount: number; expected: string; timeout: number; result: Status }
-type TrafficAction = { timestamp?: string; unitId: number; elapsedMs?: number; registerValues?: unknown[]; values?: unknown[]; exception?: unknown };
+type TrafficAction = { txHex?: string; rxHex?: string; timestamp?: string; unitId: number; elapsedMs?: number; registerValues?: unknown[]; values?: unknown[]; exception?: unknown };
 interface StoredActivityRow extends Omit<ActivityRow, "at"> { at: string }
 interface StoredTrafficRow extends Omit<TrafficRow, "at"> { at: string }
 type TestExecutionHistoryEntry = Record<string, unknown> & {
@@ -685,19 +686,19 @@ export function SimpleModeApp() {
   function pushActivity(row: Omit<ActivityRow, "id" | "at">) { setActivity((current) => [{ id: rowId++, at: new Date(), ...row }, ...current].slice(0, 30)); }
   function pushTrafficAction(action: TrafficAction, fn: Fn, device: string, address: number, quantity: number, status: Status) {
     const at = action.timestamp ? new Date(action.timestamp) : new Date();
-    const request: TrafficRow = { id: rowId++, dir: "up", at, route: `PC Master → ${device}`, slave: action.unitId, type: "Petición", fn: fnMap[fn].short, status, summary: summarize(fn, address, quantity), ms: action.elapsedMs };
-    const response: TrafficRow = { id: rowId++, dir: "down", at, route: `${device} → PC Master`, slave: action.unitId, type: "Respuesta", fn: fnMap[fn].short, status, summary: responseSummary(action), ms: action.elapsedMs };
+    const request: TrafficRow = { id: rowId++, dir: "up", at, route: `PC Master → ${device}`, slave: action.unitId, type: "Petición", fn: fnMap[fn].short, status, summary: summarize(fn, address, quantity), ms: action.elapsedMs, hex: action.txHex || undefined };
+    const response: TrafficRow = { id: rowId++, dir: "down", at, route: `${device} → PC Master`, slave: action.unitId, type: "Respuesta", fn: fnMap[fn].short, status, summary: responseSummary(action), ms: action.elapsedMs, hex: action.rxHex || undefined };
     setTraffic((current) => [request, response, ...current].slice(0, 80));
   }
   function pushTrafficError(fn: Fn, unitId: number, device: string, error: string, at: Date, status: Status) {
     const request: TrafficRow = { id: rowId++, dir: "up", at, route: `PC Master → ${device}`, slave: unitId, type: "Petición", fn: fnMap[fn].short, status, summary: error };
     setTraffic((current) => [request, ...current].slice(0, 80));
   }
-  function pushTrafficEvent(input: { at: Date; unitId: number; fn: string; summary: string; status: Status; ms?: number; reply?: string }) {
+  function pushTrafficEvent(input: { at: Date; unitId: number; fn: string; summary: string; status: Status; ms?: number; reply?: string; txHex?: string; rxHex?: string }) {
     const device = displayNameFor(input.unitId);
-    const request: TrafficRow = { id: rowId++, dir: "up", at: input.at, route: `PC Master → ${device}`, slave: input.unitId, type: "Petición", fn: input.fn, status: input.status, summary: input.summary, ms: input.ms };
+    const request: TrafficRow = { id: rowId++, dir: "up", at: input.at, route: `PC Master → ${device}`, slave: input.unitId, type: "Petición", fn: input.fn, status: input.status, summary: input.summary, ms: input.ms, hex: input.txHex || undefined };
     const rows = [request];
-    if (input.reply) rows.unshift({ id: rowId++, dir: "down", at: input.at, route: `${device} → PC Master`, slave: input.unitId, type: "Respuesta", fn: input.fn, status: input.status, summary: input.reply, ms: input.ms });
+    if (input.reply) rows.unshift({ id: rowId++, dir: "down", at: input.at, route: `${device} → PC Master`, slave: input.unitId, type: "Respuesta", fn: input.fn, status: input.status, summary: input.reply, ms: input.ms, hex: input.rxHex || undefined });
     setTraffic((current) => [...rows, ...current].slice(0, 80));
   }
   function countRequest(status: Status) {
@@ -715,12 +716,12 @@ export function SimpleModeApp() {
       ? `${requestName(fc)} (${toDisplayAddress(addressModeRef.current, tableOf(fc), event.request.startAddress)}${"quantity" in event.request ? ` ×${event.request.quantity}` : ""})`
       : "address" in event.request ? `${requestName(fc)} (${toDisplayAddress(addressModeRef.current, tableOf(fc), event.request.address)})` : requestName(fc);
     countRequest(status);
-    pushTrafficEvent({ at: event.at, unitId: event.unitId, fn: `FC${String(fc).padStart(2, "0")}`, summary, status, ms: event.action?.elapsedMs, reply: event.action ? event.action.exception ? exceptionName(event.action.exception) : event.action.summary : event.error });
+    pushTrafficEvent({ at: event.at, unitId: event.unitId, fn: `FC${String(fc).padStart(2, "0")}`, summary, status, ms: event.action?.elapsedMs, reply: event.action ? event.action.exception ? exceptionName(event.action.exception) : event.action.summary : event.error, txHex: event.action?.txHex, rxHex: event.action?.rxHex });
   }
   function recordFunctionResult(label: string, unitId: number, result: SerialOperationResult<RtuMasterActionResult>, at: Date) {
     const status: Status = !result.ok ? (/timed\s*out|timeout/i.test(result.error) ? "Timeout" : "Error") : result.value.exception ? "Excepción" : result.value.crcOk ? "OK" : "CRC Error";
     countRequest(status);
-    pushTrafficEvent({ at, unitId, fn: result.ok ? `FC${String(result.value.functionCode).padStart(2, "0")}` : label.split(" ")[0], summary: label, status, ms: result.ok ? result.value.elapsedMs : undefined, reply: result.ok ? result.value.summary : result.error });
+    pushTrafficEvent({ at, unitId, fn: result.ok ? `FC${String(result.value.functionCode).padStart(2, "0")}` : label.split(" ")[0], summary: label, status, ms: result.ok ? result.value.elapsedMs : undefined, reply: result.ok ? result.value.summary : result.error, txHex: result.ok ? result.value.txHex : undefined, rxHex: result.ok ? result.value.rxHex : undefined });
   }
   function displayNameFor(id: number) { return devices.find((device) => device.id === id)?.name ?? `Slave ID ${id}`; }
 
@@ -1005,7 +1006,9 @@ function TrafficView({ traffic, protocolLabel }: { traffic: TrafficRow[]; protoc
   const timeout = traffic.filter((item) => item.status === "Timeout").length;
   const crc = traffic.filter((item) => item.status === "CRC Error").length;
   const exception = traffic.filter((item) => item.status === "Excepción").length;
-  const selected = traffic[0];
+  const [pickedId, setPickedId] = useState<number | null>(null);
+  const picked = pickedId === null ? undefined : traffic.find((item) => item.id === pickedId);
+  const selected = picked ?? traffic[0];
 
   const times = traffic.map(t => Number(t.ms) || 0).filter(v => v > 0);
   const fastest = times.length ? `${Math.min(...times)} ms` : "—";
@@ -1058,6 +1061,8 @@ function TrafficView({ traffic, protocolLabel }: { traffic: TrafficRow[]; protoc
             <Table
               layout="35px 190px 170px 90px 100px 90px 120px 1fr"
               columns={["", "Hora", "Origen → Destino", "ID esclavo", "Tipo", "Función", "Resultado", "Resumen"]}
+              selectedIndex={picked ? traffic.slice(0, 10).indexOf(picked) : -1}
+              onRowClick={(index) => setPickedId(traffic[index]?.id ?? null)}
               rows={traffic.slice(0, 10).map((item) => [
                 <div className={`dir-icon ${item.dir === "up" ? "blue" : "green"}`}>
                   {item.dir === "up" ? <ArrowUp size={16} /> : <ArrowDown size={16} />}
@@ -1074,8 +1079,17 @@ function TrafficView({ traffic, protocolLabel }: { traffic: TrafficRow[]; protoc
           </div>
         )}
         <p className="pagination" style={{ marginTop: "10px", flexShrink: 0 }}>
-          Mostrando 1 a {Math.min(10, traffic.length)} de {traffic.length} tramas
+          Mostrando 1 a {Math.min(10, traffic.length)} de {traffic.length} tramas. Haz clic en una fila para decodificar su trama.
         </p>
+        {picked ? (
+          <div className="trafficDecode">
+            <header>
+              <strong>{picked.type === "Petición" ? "Trama enviada" : "Trama recibida"} · {picked.fn} · ID {picked.slave}</strong>
+              <button className="ghost" onClick={() => setPickedId(null)}><X size={14} />Cerrar</button>
+            </header>
+            {picked.hex ? <FrameDecoderPanel key={picked.id} initialText={picked.hex} initialDirection={picked.type === "Petición" ? "request" : "response"} showInput={false} /> : <Empty text="Esta fila no guardó bytes (por ejemplo, un timeout sin respuesta)." />}
+          </div>
+        ) : null}
       </Card>
       
       <Card title="Detalles del mensaje seleccionado" className="tdetails" style={{ display: "flex", flexDirection: "column" }}>
@@ -1127,7 +1141,7 @@ function TrafficView({ traffic, protocolLabel }: { traffic: TrafficRow[]; protoc
 
 function Card({ title, children, action, className = "", style }: { title: string; children: ReactNode; action?: ReactNode; className?: string; style?: React.CSSProperties }) { return <section className={`card ${className}`} style={style}><header><h2>{title}</h2>{action}</header>{children}</section>; }
 function Empty({ text }: { text: string }) { return <p className="note"><Info size={16} />{text}</p>; }
-function Table({ columns, rows, layout }: { columns: ReactNode[]; rows: ReactNode[][]; layout?: string }) { return <div className="table"><div className="tr head" style={{ gridTemplateColumns: layout || `repeat(${columns.length},minmax(0,1fr))` }}>{columns.map((column, index) => <span key={index}>{column}</span>)}</div>{rows.map((row, rowIndex) => <div className="tr" key={rowIndex} style={{ gridTemplateColumns: layout || `repeat(${columns.length},minmax(0,1fr))` }}>{row.map((cell, cellIndex) => <span key={cellIndex}>{cell}</span>)}</div>)}</div>; }
+function Table({ columns, rows, layout, onRowClick, selectedIndex = -1 }: { columns: ReactNode[]; rows: ReactNode[][]; layout?: string; onRowClick?: (index: number) => void; selectedIndex?: number }) { return <div className="table"><div className="tr head" style={{ gridTemplateColumns: layout || `repeat(${columns.length},minmax(0,1fr))` }}>{columns.map((column, index) => <span key={index}>{column}</span>)}</div>{rows.map((row, rowIndex) => <div className={`tr${onRowClick ? " trafficPick" : ""}${rowIndex === selectedIndex ? " selected" : ""}`} key={rowIndex} onClick={onRowClick ? () => onRowClick(rowIndex) : undefined} style={{ gridTemplateColumns: layout || `repeat(${columns.length},minmax(0,1fr))` }}>{row.map((cell, cellIndex) => <span key={cellIndex}>{cell}</span>)}</div>)}</div>; }
 function Field({ label, value, suffix, select }: { label: string; value: string; suffix?: string; select?: boolean }) {
   return (
     <label className="field" style={{ gridTemplateColumns: "auto 1fr auto", gap: "10px" }}>

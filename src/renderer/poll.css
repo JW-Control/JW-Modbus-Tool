@@ -195,3 +195,17 @@
 .scaleEditor .scaleActions button { min-height: 30px; }
 .scaleEditor small { flex-basis: 100%; }
 .fnWarn { margin-top: 8px; color: var(--orange); font-size: .85rem; }
+
+/* Decodificador de tramas */
+.frameDecoder { display: grid; gap: 8px; }
+.frameDecoder textarea { min-height: 54px; }
+.frameDecoder .fdRaw { display: block; padding: 6px 8px; border-radius: 6px; background: #0003; font-size: .82rem; word-break: break-all; }
+.fdBadges { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.fdBadge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line, #ffffff22); font-size: .78rem; color: var(--text, inherit); }
+.fdBadge.ok { border-color: #3ddc8466; color: #8ff0b6; }
+.fdBadge.bad { border-color: #ff525266; color: #ffc4c4; }
+.fdNotes { margin: 8px 0 0; padding-left: 18px; color: var(--orange); font-size: .84rem; }
+.trafficPick { cursor: pointer; }
+.trafficPick.selected { outline: 1px solid var(--accent, #3ddc84); outline-offset: -1px; border-radius: 6px; }
+.trafficDecode { flex-shrink: 0; max-height: 46%; overflow-y: auto; margin-top: 8px; padding: 10px; border: 1px solid #2d5c7566; border-radius: 8px; }
+.trafficDecode > header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }

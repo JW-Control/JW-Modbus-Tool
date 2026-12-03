@@ -9,6 +9,7 @@ import type { RtuMasterActionResult } from "../shared/modbus/masterActionTypes.j
 import type { ModbusRequest } from "../shared/modbus/pdu.js";
 import type { Framing } from "../shared/modbus/adu.js";
 import type { SerialOperationResult } from "../shared/serial/types.js";
+import { FrameDecoderIcon, FrameDecoderPanel } from "./FrameDecoderPanel.js";
 import { toDisplayAddress, toProtocolAddress, type AddressMode } from "./addressing.js";
 
 type Outcome = { ok: true; action: RtuMasterActionResult } | { ok: false; error: string };
@@ -64,6 +65,7 @@ export function FunctionsView(props: FunctionsViewProps) {
       <FifoCard run={run} addressMode={props.addressMode} />
       <BroadcastCard {...props} />
       <RawFrameCard {...props} />
+      <FrameDecoderCard />
     </div>
   );
 }
@@ -468,6 +470,16 @@ function RawFrameCard(props: FunctionsViewProps) {
           </dl>
         ) : null}
       </ResultBox>
+    </section>
+  );
+}
+
+function FrameDecoderCard() {
+  return (
+    <section className="card rawFull">
+      <header><h2><FrameDecoderIcon size={17} /> Decodificador de tramas</h2></header>
+      <p>Pega una trama capturada (de esta app, de otro programa o de un osciloscopio). Detecta si es RTU, ASCII o TCP, revisa el CRC, el LRC o la cabecera MBAP y desarma cada campo. No envía nada.</p>
+      <FrameDecoderPanel />
     </section>
   );
 }
