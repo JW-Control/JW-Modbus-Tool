@@ -23,8 +23,11 @@ All notable changes to JW Modbus Tool will be documented in this file.
 - The Modbus engine works on PDUs; RTU, ASCII and TCP only add their own framing.
 - Quantity out of range now answers exception 03 in the simulator, as the specification asks.
 
+- Modbus TCP interoperability check against a third-party server: `scripts/tcp/pymodbus-server.py` and `scripts/tcp/tcp-interop.mjs` (also `--equipo` for a JWPLC Basic with `JWPLC_ModbusTCP`), documented in `docs/PRUEBAS_MODBUS_TCP.md`.
+
 ### Fixed
 
+- `start-dev.bat` and `build-portable.bat` no longer close after `npm install` (missing `call`), and `start-dev.bat` downloads the Electron binary when npm skipped it.
 - `preload.cjs` (the file the app loads) now exposes the same IPC channels as `preload.ts`; a test keeps them in sync.
 
 ## 0.1.0 - Unreleased

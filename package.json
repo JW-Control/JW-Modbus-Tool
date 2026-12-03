@@ -1,7 +1,7 @@
 {
   "name": "jw-modbus-tool",
   "version": "0.2.0",
-  "description": "Modern Modbus RTU diagnostic tool for JW Control.",
+  "description": "Modbus RTU, ASCII and TCP diagnostic tool for JW Control.",
   "author": "JW Control",
   "license": "MIT",
   "private": true,

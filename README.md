@@ -151,7 +151,7 @@ MVP 0.1:
 - Export logs.
 - Windows portable and installer builds.
 
-MVP 0.2 (done in this branch):
+MVP 0.2 (done; Modbus TCP checked against pymodbus, see docs/PRUEBAS_MODBUS_TCP.md):
 
 - Modbus TCP Master and Slave, RTU over TCP, Modbus ASCII.
 - 16/32/64-bit data formats and byte orders.
