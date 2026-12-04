@@ -2,7 +2,32 @@
 
 All notable changes to JW Modbus Tool will be documented in this file.
 
-## 0.2.0 - Unreleased
+## 0.3.0 - Unreleased
+
+0.2.0 was never published; its changes (listed below) ship in 0.3.0.
+
+### Added
+
+- Modbus UDP (MBAP over UDP) in the master, and the simulator TCP server can also answer UDP on the same port.
+- Modbus/TCP Security client (TLS, port 802 by default) with CA, client certificate and key files.
+- FC07 Read Exception Status, FC08 Diagnostics (all sub-functions), FC11 Get Comm Event Counter, FC12 Get Comm Event Log, FC20 Read File Record, FC21 Write File Record and FC24 Read FIFO Queue, in the master and in the simulator.
+- Broadcast (unit id 0) for write functions: the master sends it and does not wait for an answer.
+- ID scan over a free range, with wait time per id and optional detection of supported functions.
+- Data formats BCD16, BCD32, Mod10000 (32, 48 and 64 bits), UInt48 and Int48; text also follows the byte order (swapped bytes).
+- Per-row scaling to engineering units (gain, offset, decimals, unit) and conditional color with low/high alarms.
+- Frame decoder (Message Parser style) for RTU, ASCII and TCP frames, in Funciones and by clicking a row in Tráfico.
+- Simulator automatic values per position: ramp, sine, random, toggle and copy from another position.
+- New simulator faults: truncated frame, wrong unit id and wrong byte count.
+- One connection per polling window: each window can use the main connection or its own serial, TCP, UDP or TLS link.
+- Traffic log to a text file, and live Excel: a polling window writes its values into the open Excel workbook (Windows).
+- Interface in Spanish and English (ES / EN switch in the side bar; the choice is remembered).
+
+### Changed
+
+- When a link drops, the master reports the link error instead of "serial port not connected".
+- A short answer is reported as an incomplete frame ("llegaron X de Y bytes") instead of a timeout.
+
+## 0.2.0 - Not published
 
 ### Added
 
@@ -23,8 +48,12 @@ All notable changes to JW Modbus Tool will be documented in this file.
 - The Modbus engine works on PDUs; RTU, ASCII and TCP only add their own framing.
 - Quantity out of range now answers exception 03 in the simulator, as the specification asks.
 
+- Modbus TCP interoperability check against a third-party server: `scripts/tcp/pymodbus-server.py` and `scripts/tcp/tcp-interop.mjs` (also `--equipo` for a JWPLC Basic with `JWPLC_ModbusTCP`), documented in `docs/PRUEBAS_MODBUS_TCP.md`.
+
 ### Fixed
 
+- Scanning through a Modbus TCP gateway no longer lists every unit id: answers with exception 0A or 0B (no device behind that id) are not counted as devices, and both exceptions have their own name.
+- `start-dev.bat` and `build-portable.bat` no longer close after `npm install` (missing `call`), and `start-dev.bat` downloads the Electron binary when npm skipped it.
 - `preload.cjs` (the file the app loads) now exposes the same IPC channels as `preload.ts`; a test keeps them in sync.
 
 ## 0.1.0 - Unreleased

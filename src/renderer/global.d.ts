@@ -29,6 +29,7 @@ import type {
 import type {
   AddVirtualDeviceRequest,
   SetVirtualFaultsRequest,
+  SetVirtualGeneratorsRequest,
   SetVirtualValueRequest,
   SlaveSimulatorEvent,
   SlaveSimulatorState,
@@ -67,6 +68,17 @@ declare global {
         getConnectionState: () => Promise<SerialOperationResult<SerialConnectionState>>;
         open: (config: SerialPortConfig) => Promise<SerialOperationResult<SerialConnectionState>>;
         close: () => Promise<SerialOperationResult<SerialConnectionState>>;
+      };
+      excel?: {
+        /** Writes rows into a sheet of the open Excel workbook (Windows). */
+        write: (request: { sheet: string; rows: Array<Array<string | number | boolean | null>> }) => Promise<SerialOperationResult<{ ok: boolean }>>;
+        stop: () => Promise<SerialOperationResult<{ ok: boolean }>>;
+      };
+      connections?: {
+        /** Opens the own connection of a poll window (`id` = window id). */
+        open: (request: { id: string; config: SerialPortConfig }) => Promise<SerialOperationResult<SerialConnectionState>>;
+        close: (id: string) => Promise<SerialOperationResult<{ connected: boolean }>>;
+        list: () => Promise<SerialOperationResult<Array<{ id: string; state: SerialConnectionState }>>>;
       };
       modbus: {
         readCoils: (
@@ -110,6 +122,7 @@ declare global {
         getDevice: (unitId: number) => Promise<SerialOperationResult<VirtualDeviceSnapshot>>;
         setValue: (request: SetVirtualValueRequest) => Promise<SerialOperationResult<VirtualDeviceSnapshot>>;
         setFaults: (request: SetVirtualFaultsRequest) => Promise<SerialOperationResult<SlaveSimulatorState>>;
+        setGenerators: (request: SetVirtualGeneratorsRequest) => Promise<SerialOperationResult<SlaveSimulatorState>>;
         exportDevices: () => Promise<SerialOperationResult<VirtualDeviceConfig[]>>;
         getTraffic: () => Promise<SerialOperationResult<SlaveTrafficEntry[]>>;
         clearTraffic: () => Promise<SerialOperationResult<void>>;
@@ -121,6 +134,8 @@ declare global {
         saveText: (request: SaveTextFileRequest) => Promise<SerialOperationResult<SaveTextFileResult>>;
         /** Appends to a file chosen earlier with `saveText`. */
         appendText: (request: AppendTextFileRequest) => Promise<SerialOperationResult<{ bytesWritten: number }>>;
+        /** Shows an open dialog and returns the chosen path (null when canceled). */
+        pickFile?: (request: { title?: string; filters?: Array<{ name: string; extensions: string[] }> }) => Promise<SerialOperationResult<{ filePath: string | null }>>;
       };
       sessions: {
         saveFile: (

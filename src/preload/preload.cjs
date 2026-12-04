@@ -18,6 +18,15 @@ contextBridge.exposeInMainWorld("jwModbus", {
     open: (config) => ipcRenderer.invoke("serial:open", config),
     close: () => ipcRenderer.invoke("serial:close")
   },
+  excel: {
+    write: (request) => ipcRenderer.invoke("excel:write", request),
+    stop: () => ipcRenderer.invoke("excel:stop")
+  },
+  connections: {
+    open: (request) => ipcRenderer.invoke("connections:open", request),
+    close: (id) => ipcRenderer.invoke("connections:close", id),
+    list: () => ipcRenderer.invoke("connections:list")
+  },
   modbus: {
     readCoils: (command) => ipcRenderer.invoke("modbus:readCoils", command),
     readDiscreteInputs: (command) => ipcRenderer.invoke("modbus:readDiscreteInputs", command),
@@ -42,6 +51,7 @@ contextBridge.exposeInMainWorld("jwModbus", {
     getDevice: (unitId) => ipcRenderer.invoke("slave:getDevice", unitId),
     setValue: (request) => ipcRenderer.invoke("slave:setValue", request),
     setFaults: (request) => ipcRenderer.invoke("slave:setFaults", request),
+    setGenerators: (request) => ipcRenderer.invoke("slave:setGenerators", request),
     exportDevices: () => ipcRenderer.invoke("slave:exportDevices"),
     getTraffic: () => ipcRenderer.invoke("slave:getTraffic"),
     clearTraffic: () => ipcRenderer.invoke("slave:clearTraffic"),
@@ -56,6 +66,7 @@ contextBridge.exposeInMainWorld("jwModbus", {
   },
   files: {
     saveText: (request) => ipcRenderer.invoke("file:saveText", request),
+    pickFile: (request) => ipcRenderer.invoke("file:pickFile", request),
     appendText: (request) => ipcRenderer.invoke("file:appendText", request)
   },
   sessions: {

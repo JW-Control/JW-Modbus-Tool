@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { createSocket, type Socket as UdpSocket } from "node:dgram";
 import { createServer, type Server, type Socket } from "node:net";
 import { SerialPort } from "serialport";
 import { formatAdu, type Framing } from "../../shared/modbus/adu.js";
@@ -16,6 +17,7 @@ import {
 import type {
   AddVirtualDeviceRequest,
   SetVirtualFaultsRequest,
+  SetVirtualGeneratorsRequest,
   SetVirtualValueRequest,
   SlaveSimulatorCounters,
   SlaveSimulatorEvent,
@@ -58,6 +60,8 @@ const MIN_IDLE_FLUSH_MS = 20;
 // A request that is clearly incomplete (known function code, bytes missing)
 // gets this much silence before it is given up: the rest is usually in flight.
 const INCOMPLETE_FRAME_WAIT_MS = 150;
+// Automatic values (ramp, sine...) are recomputed this often.
+const GENERATOR_TICK_MS = 100;
 // Counters change on every frame; the UI only needs them a few times a second.
 const STATE_EMIT_INTERVAL_MS = 200;
 // Margin over the transmit time in which an echo of our response may arrive
@@ -89,6 +93,8 @@ interface TcpServerState {
   server: Server;
   config: SlaveTcpState;
   sockets: Set<Socket>;
+  /** Same port over UDP, when asked for. */
+  udp: UdpSocket | null;
 }
 
 export class RtuSlaveSimulator {
@@ -108,6 +114,8 @@ export class RtuSlaveSimulator {
   private idleFlushMs = MIN_IDLE_FLUSH_MS;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private stateTimer: ReturnType<typeof setTimeout> | null = null;
+  private generatorTimer: ReturnType<typeof setInterval> | null = null;
+  private readonly generatorEpoch = Date.now();
   /** Response just written to the COM port, whose echo we may still receive. */
   private pendingEcho: { bytes: Uint8Array; matched: number; until: number } | null = null;
   /** What `auto` echo mode learned about the converter; undefined = unknown. */
@@ -216,12 +224,28 @@ export class RtuSlaveSimulator {
     return this.getState();
   }
 
+  setGenerators(request: SetVirtualGeneratorsRequest): SlaveSimulatorState {
+    this.bus.setGenerators(request.unitId, request.generators ?? []);
+    this.syncGeneratorTimer();
+    this.tickGenerators();
+    this.emitState();
+    return this.getState();
+  }
+
+  /** Applies the automatic values now (the timer does it every 100 ms). */
+  tickGenerators(elapsedMs = Date.now() - this.generatorEpoch): number[] {
+    const changed = this.bus.tickGenerators(elapsedMs);
+    changed.forEach((unitId) => this.emit({ type: "device", unitId }));
+    return changed;
+  }
+
   exportDevices(): VirtualDeviceConfig[] {
     return this.bus.exportDevices();
   }
 
   importDevices(devices: VirtualDeviceConfig[]): SlaveSimulatorState {
     this.bus.replaceDevices(devices);
+    this.syncGeneratorTimer();
     this.emitState();
     return this.getState();
   }
@@ -230,6 +254,8 @@ export class RtuSlaveSimulator {
     if (!this.bus.removeDevice(unitId)) {
       throw new Error(`No existe un dispositivo virtual con ID ${unitId}`);
     }
+
+    this.syncGeneratorTimer();
 
     this.emitState();
     return this.getState();
@@ -292,7 +318,17 @@ export class RtuSlaveSimulator {
       this.emitState();
     });
 
-    this.tcp = { server, sockets, config: { host, port, framing, clients: 0, startedAt: new Date().toISOString() } };
+    let udp: UdpSocket | null = null;
+    if (config?.udp) {
+      try {
+        udp = await this.openUdpServer(host, port, framing, sockets);
+      } catch (error) {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        throw error;
+      }
+    }
+
+    this.tcp = { server, sockets, udp, config: { host, port, framing, clients: 0, startedAt: new Date().toISOString(), udp: Boolean(udp) } };
     this.emitState();
     return this.getState();
   }
@@ -304,9 +340,39 @@ export class RtuSlaveSimulator {
 
     this.tcp = null;
     tcp.sockets.forEach((socket) => socket.destroy());
+    if (tcp.udp) await new Promise<void>((resolve) => tcp.udp!.close(() => resolve()));
     await new Promise<void>((resolve) => tcp.server.close(() => resolve()));
     this.emitState();
     return this.getState();
+  }
+
+  /** Modbus UDP: each datagram is one whole request, answered to its sender. */
+  private async openUdpServer(host: string, port: number, framing: Framing, sockets: Set<Socket>): Promise<UdpSocket> {
+    const udp = createSocket(host.includes(":") ? "udp6" : "udp4");
+    await new Promise<void>((resolve, reject) => {
+      udp.once("error", (error: NodeJS.ErrnoException) => {
+        reject(new Error(error.code === "EADDRINUSE" ? `El puerto UDP ${port} ya está en uso por otro programa` : error.message));
+      });
+      udp.bind(port, host, () => {
+        udp.removeAllListeners("error");
+        resolve();
+      });
+    });
+    udp.on("error", (error) => {
+      this.lastError = error.message;
+      this.emitState();
+    });
+    udp.on("message", (message: Buffer, remote) => {
+      const sink: ResponseSink = {
+        channel: `UDP ${remote.address.replace(/^::ffff:/, "")}:${remote.port}`,
+        framing,
+        isActive: () => this.tcp?.sockets === sockets,
+        write: (response) => udp.send(Buffer.from(response), remote.port, remote.address),
+        pending: new Set()
+      };
+      this.processFrame(Uint8Array.from(message), sink);
+    });
+    return udp;
   }
 
   private acceptTcpClient(socket: Socket, framing: Framing, sockets: Set<Socket>): void {
@@ -540,6 +606,19 @@ export class RtuSlaveSimulator {
     this.port = null;
   }
 
+  /** Runs the automatic values only while some device has them. */
+  private syncGeneratorTimer(): void {
+    if (this.bus.hasGenerators()) {
+      if (!this.generatorTimer) {
+        this.generatorTimer = setInterval(() => this.tickGenerators(), GENERATOR_TICK_MS);
+        this.generatorTimer.unref?.();
+      }
+    } else if (this.generatorTimer) {
+      clearInterval(this.generatorTimer);
+      this.generatorTimer = null;
+    }
+  }
+
   private clearIdleTimer(): void {
     if (this.idleTimer) {
       clearTimeout(this.idleTimer);
@@ -582,6 +661,9 @@ function describeFault(faults: VirtualDeviceFaults): string {
   if (faults.mode === "no-response") parts.push("Sin respuesta");
   if (faults.mode === "bad-crc") parts.push("CRC corrupto");
   if (faults.mode === "exception") parts.push(`Excepción ${String(faults.exceptionCode).padStart(2, "0")}`);
+  if (faults.mode === "truncated") parts.push("Trama cortada");
+  if (faults.mode === "wrong-unit") parts.push("Responde con otro ID");
+  if (faults.mode === "wrong-count") parts.push("Cantidad de datos equivocada");
   if (faults.delayMs > 0 && faults.mode !== "no-response") parts.push(`Retardo ${faults.delayMs} ms`);
 
   return parts.join(" · ") || "Sin falla";

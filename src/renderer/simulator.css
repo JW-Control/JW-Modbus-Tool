@@ -269,3 +269,14 @@
 .simTcp { display: grid; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid #2d5c7566; }
 .simTcp > header { display: flex; justify-content: space-between; align-items: center; }
 .simTcp h3 { font-size: .98rem; color: #dd85ff; margin: 0; }
+
+/* Valores automáticos */
+.simRow { grid-template-columns: .9fr .6fr 1fr 1fr .8fr .9fr; }
+.simRow.auto { background: #22d3ee0d; }
+.simAutoBtn { display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 0 8px; border-radius: 6px; border: 1px solid #2d5c75; background: transparent; color: var(--muted); font-size: .75rem; cursor: pointer; }
+.simAutoBtn.on { border-color: #22d3ee99; color: #67e8f9; }
+.simAutoEditor { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; padding: 10px; margin: 4px 0 8px; border: 1px solid #22d3ee66; border-radius: 8px; background: #22d3ee0a; }
+.simAutoEditor label { display: grid; gap: 4px; color: var(--muted); font-size: .78rem; }
+.simAutoActions { grid-column: 1 / -1; display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
+.simAutoError { margin-right: auto; color: var(--orange); font-size: .8rem; }
+.simCheck { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: .8rem; }

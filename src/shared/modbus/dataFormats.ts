@@ -1,6 +1,6 @@
 // Formatos de visualización y escritura de registros (como en Modbus Poll):
-// enteros de 16, 32 y 64 bits con y sin signo, Float32, Float64, hex, binario
-// y texto, con los cuatro órdenes de bytes habituales.
+// enteros de 16, 32, 48 y 64 bits con y sin signo, Float32, Float64, hex,
+// binario, texto, BCD y módulo 10000, con los cuatro órdenes de bytes.
 
 export type RegisterFormat =
   | "uint16"
@@ -13,7 +13,14 @@ export type RegisterFormat =
   | "float32"
   | "uint64"
   | "int64"
-  | "float64";
+  | "float64"
+  | "bcd16"
+  | "bcd32"
+  | "uint48"
+  | "int48"
+  | "mod10k32"
+  | "mod10k48"
+  | "mod10k64";
 
 /**
  * Byte order of the value across its registers, naming the bytes of a 32-bit
@@ -37,7 +44,14 @@ export const registerFormats: RegisterFormat[] = [
   "float32",
   "uint64",
   "int64",
-  "float64"
+  "float64",
+  "uint48",
+  "int48",
+  "bcd16",
+  "bcd32",
+  "mod10k32",
+  "mod10k48",
+  "mod10k64"
 ];
 
 export const registerFormatLabels: Record<RegisterFormat, string> = {
@@ -51,7 +65,14 @@ export const registerFormatLabels: Record<RegisterFormat, string> = {
   float32: "Float32",
   uint64: "UInt64",
   int64: "Int64",
-  float64: "Float64 (double)"
+  float64: "Float64 (double)",
+  bcd16: "BCD 16 bits (0–9999)",
+  bcd32: "BCD 32 bits (0–99999999)",
+  uint48: "UInt48",
+  int48: "Int48",
+  mod10k32: "Mod10000 32 bits (2 registros)",
+  mod10k48: "Mod10000 48 bits (3 registros)",
+  mod10k64: "Mod10000 64 bits (4 registros)"
 };
 
 /** Compact names for narrow places such as a table column. */
@@ -66,7 +87,14 @@ export const registerFormatShortLabels: Record<RegisterFormat, string> = {
   float32: "Float32",
   uint64: "UInt64",
   int64: "Int64",
-  float64: "Float64"
+  float64: "Float64",
+  bcd16: "BCD16",
+  bcd32: "BCD32",
+  uint48: "UInt48",
+  int48: "Int48",
+  mod10k32: "M10k-32",
+  mod10k48: "M10k-48",
+  mod10k64: "M10k-64"
 };
 
 export const byteOrders: ByteOrder[] = ["ABCD", "CDAB", "BADC", "DCBA"];
@@ -86,10 +114,40 @@ export function isByteOrder(value: unknown): value is ByteOrder {
   return typeof value === "string" && (byteOrders as string[]).includes(value);
 }
 
-export function registersPerValue(format: RegisterFormat): 1 | 2 | 4 {
-  if (format === "uint32" || format === "int32" || format === "float32") return 2;
-  if (format === "uint64" || format === "int64" || format === "float64") return 4;
+export function registersPerValue(format: RegisterFormat): 1 | 2 | 3 | 4 {
+  if (format === "uint32" || format === "int32" || format === "float32" || format === "bcd32" || format === "mod10k32") return 2;
+  if (format === "uint48" || format === "int48" || format === "mod10k48") return 3;
+  if (format === "uint64" || format === "int64" || format === "float64" || format === "mod10k64") return 4;
   return 1;
+}
+
+/** Big-endian bytes to BCD digits; null when a nibble is above 9. */
+function bcdDigits(bytes: Uint8Array): string | null {
+  let text = "";
+  for (const byte of bytes) {
+    const hi = byte >> 4;
+    const lo = byte & 0x0f;
+    if (hi > 9 || lo > 9) return null;
+    text += `${hi}${lo}`;
+  }
+  return String(Number(text));
+}
+
+/** Words most significant first, each 0..9999: value = w0·10000^(n-1) + … */
+function mod10kValue(bytes: Uint8Array): bigint | null {
+  let value = 0n;
+  for (let index = 0; index < bytes.length; index += 2) {
+    const word = (bytes[index] << 8) | bytes[index + 1];
+    if (word > 9999) return null;
+    value = value * 10000n + BigInt(word);
+  }
+  return value;
+}
+
+function readUint48(bytes: Uint8Array): bigint {
+  let value = 0n;
+  for (const byte of bytes) value = (value << 8n) | BigInt(byte);
+  return value;
 }
 
 /** Registers (as read, first register first) to big-endian bytes of the value. */
@@ -149,6 +207,19 @@ export function decodeRegisters(registers: readonly number[], format: RegisterFo
       return view.getBigInt64(0).toString();
     case "float64":
       return formatFloat(view.getFloat64(0), 15);
+    case "bcd16":
+    case "bcd32":
+      return bcdDigits(bytes) ?? "BCD inválido";
+    case "uint48":
+      return readUint48(bytes).toString();
+    case "int48": {
+      const raw = readUint48(bytes);
+      return (raw >= 1n << 47n ? raw - (1n << 48n) : raw).toString();
+    }
+    case "mod10k32":
+    case "mod10k48":
+    case "mod10k64":
+      return mod10kValue(bytes)?.toString() ?? "Registro > 9999";
   }
 }
 
@@ -210,6 +281,40 @@ export function encodeValue(input: string, format: RegisterFormat, order: ByteOr
     case "float64":
       view.setFloat64(0, parseFloatValue(text));
       break;
+    case "bcd16":
+    case "bcd32": {
+      const digits = size * 2;
+      if (!/^\d+$/.test(text) || text.length > digits) throw new RangeError(`Escribe un entero de hasta ${digits} dígitos`);
+      const padded = text.padStart(digits, "0");
+      for (let index = 0; index < size; index += 1) {
+        bytes[index] = (Number(padded[index * 2]) << 4) | Number(padded[index * 2 + 1]);
+      }
+      break;
+    }
+    case "uint48":
+    case "int48": {
+      const signed = format === "int48";
+      let value = parseBigInteger(text, signed ? -(1n << 47n) : 0n, signed ? (1n << 47n) - 1n : (1n << 48n) - 1n);
+      if (value < 0n) value += 1n << 48n;
+      for (let index = 5; index >= 0; index -= 1) {
+        bytes[index] = Number(value & 0xffn);
+        value >>= 8n;
+      }
+      break;
+    }
+    case "mod10k32":
+    case "mod10k48":
+    case "mod10k64": {
+      const words = size / 2;
+      let value = parseBigInteger(text, 0n, 10000n ** BigInt(words) - 1n);
+      for (let index = words - 1; index >= 0; index -= 1) {
+        const word = Number(value % 10000n);
+        bytes[index * 2] = word >> 8;
+        bytes[index * 2 + 1] = word & 0xff;
+        value /= 10000n;
+      }
+      break;
+    }
   }
 
   return bytesToRegisters(bytes, order);

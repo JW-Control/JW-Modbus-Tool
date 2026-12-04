@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { AlertTriangle, Info, Play, Plus, RefreshCw, Square, Trash2 } from "lucide-react";
+import { Fragment, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { AlertTriangle, Info, Play, Plus, RefreshCw, Square, Trash2, Waves } from "lucide-react";
+import { generatorKindLabels, generatorKinds, isBitTable } from "../shared/slave/valueGenerators.js";
 import { INTERNAL_SIMULATOR_PATH, type SerialParity, type SerialPortDescriptor } from "../shared/serial/types.js";
 import { findVirtualDeviceTemplate, virtualDeviceTemplates } from "../shared/slave/templates.js";
 import type {
@@ -12,7 +13,9 @@ import type {
   VirtualDeviceSnapshot,
   VirtualDeviceSummary,
   VirtualExceptionCode,
-  VirtualFaultMode
+  VirtualFaultMode,
+  VirtualGeneratorKind,
+  VirtualValueGenerator
 } from "../shared/slave/types.js";
 import { defaultEchoMode, echoModeLabels, isEchoMode } from "../shared/serial/echoFilter.js";
 import { loadSimulatorSettings, SIMULATOR_SETTINGS_EVENT, simulatorBaudRates, storeSimulatorSettings } from "./simulatorSettings.js";
@@ -44,7 +47,10 @@ const faultModes: Array<{ id: VirtualFaultMode; label: string }> = [
   { id: "none", label: "Ninguna" },
   { id: "no-response", label: "Sin respuesta (timeout)" },
   { id: "bad-crc", label: "CRC corrupto" },
-  { id: "exception", label: "Excepción forzada" }
+  { id: "exception", label: "Excepción forzada" },
+  { id: "truncated", label: "Trama cortada" },
+  { id: "wrong-unit", label: "Responde con otro ID" },
+  { id: "wrong-count", label: "Cantidad de datos equivocada" }
 ];
 
 const exceptionCodes: Array<{ code: VirtualExceptionCode; label: string }> = [
@@ -74,6 +80,7 @@ export function SimulatorView({ masterPort, masterConnected, onMessage }: { mast
   const [newId, setNewId] = useState("1");
   const [newName, setNewName] = useState("");
   const [newSize, setNewSize] = useState(String(DEFAULT_TABLE_SIZE));
+  const [editingAuto, setEditingAuto] = useState<number | null>(null);
   const selectedRef = useRef<number | null>(null);
   const refreshTimer = useRef<number | null>(null);
 
@@ -205,12 +212,12 @@ export function SimulatorView({ masterPort, masterConnected, onMessage }: { mast
     setBusy(true);
     const result = state.tcp
       ? await slave.stopTcp()
-      : await slave.startTcp({ host: settings.tcpHost ?? "0.0.0.0", port: settings.tcpPort ?? 502, framing: settings.tcpFraming ?? "tcp" });
+      : await slave.startTcp({ host: settings.tcpHost ?? "0.0.0.0", port: settings.tcpPort ?? 502, framing: settings.tcpFraming ?? "tcp", udp: settings.tcpUdp ?? false });
     setBusy(false);
     if (!result.ok) return onMessage(result.error);
     setState(result.value);
     onMessage(result.value.tcp
-      ? `Servidor ${result.value.tcp.framing === "tcp" ? "Modbus TCP" : "RTU sobre TCP"} escuchando en ${result.value.tcp.host}:${result.value.tcp.port}.`
+      ? `Servidor ${result.value.tcp.framing === "tcp" ? "Modbus TCP" : "RTU sobre TCP"}${result.value.tcp.udp ? " y UDP" : ""} escuchando en ${result.value.tcp.host}:${result.value.tcp.port}.`
       : "Servidor TCP detenido.");
   }
 
@@ -241,6 +248,16 @@ export function SimulatorView({ masterPort, masterConnected, onMessage }: { mast
     const result = await slave.setValue({ unitId: device.unitId, table, address, value });
     if (!result.ok) return onMessage(result.error);
     setDevice(result.value);
+  }
+
+  async function setGenerator(address: number, generator: VirtualValueGenerator | null) {
+    if (!selectedSummary) return;
+    const others = selectedSummary.generators.filter((item) => !(item.table === table && item.address === address));
+    const result = await slave.setGenerators({ unitId: selectedSummary.unitId, generators: generator ? [...others, generator] : others });
+    if (!result.ok) return onMessage(result.error);
+    setState(result.value);
+    setEditingAuto(null);
+    void loadDevice(selectedSummary.unitId);
   }
 
   async function setFaults(faults: Partial<VirtualDeviceFaults>) {
@@ -340,6 +357,7 @@ export function SimulatorView({ masterPort, masterConnected, onMessage }: { mast
                 <option value="rtu">RTU sobre TCP</option>
               </select>
             </label>
+            <label className="simCheck"><input type="checkbox" checked={settings.tcpUdp ?? false} disabled={Boolean(state.tcp)} onChange={(event) => setSettings({ ...settings, tcpUdp: event.target.checked })} />Atender también Modbus UDP en el mismo puerto</label>
           </div>
           <button className={state.tcp ? "simStop" : "purple"} disabled={busy} onClick={() => void toggleTcp()}>
             {state.tcp ? <><Square size={15} />Detener servidor TCP</> : <><Play size={15} />Iniciar servidor TCP</>}
@@ -404,9 +422,12 @@ export function SimulatorView({ masterPort, masterConnected, onMessage }: { mast
           <p className="note"><Info size={16} />Este dispositivo no tiene {tableInfo.label.toLowerCase()}. El master recibirá la excepción 02 (dirección ilegal), igual que con el equipo real.</p>
         ) : (
           <div className="simValues">
-            <div className="tr head simRow"><span>Dirección</span><span>Offset</span><span>Nombre</span><span>Valor</span><span>Hex</span></div>
-            {values.map((value, address) => (
-              <div className="tr simRow" key={address}>
+            <div className="tr head simRow"><span>Dirección</span><span>Offset</span><span>Nombre</span><span>Valor</span><span>Hex</span><span>Auto</span></div>
+            {values.map((value, address) => {
+              const generator = selectedSummary?.generators.find((item) => item.table === table && item.address === address);
+              return (
+              <Fragment key={address}>
+              <div className={`tr simRow ${generator ? "auto" : ""}`}>
                 <span>{tableInfo.base + address}</span>
                 <span className="muted">{address}</span>
                 <span className={labels[address] ? "" : "muted"}>{labels[address] ?? "—"}</span>
@@ -414,11 +435,28 @@ export function SimulatorView({ masterPort, masterConnected, onMessage }: { mast
                   ? <button className={`bitChip ${value ? "on" : "off"}`} onClick={() => void setValue(address, !value)}>{value ? "ON" : "OFF"}</button>
                   : <RegisterInput value={value} onCommit={(next) => void setValue(address, next)} />}</span>
                 <span className="muted">{typeof value === "boolean" ? "—" : `0x${value.toString(16).toUpperCase().padStart(4, "0")}`}</span>
+                <span>
+                  <button className={`simAutoBtn ${generator ? "on" : ""}`} title={generator ? describeGenerator(generator) : "Valor automático: rampa, seno, aleatorio, conmutar o copiar"} onClick={() => setEditingAuto(editingAuto === address ? null : address)}>
+                    <Waves size={13} />{generator ? generatorKindLabels[generator.kind] : ""}
+                  </button>
+                </span>
               </div>
-            ))}
+              {editingAuto === address && (
+                <GeneratorEditor
+                  table={table}
+                  address={address}
+                  current={generator}
+                  sizes={device.sizes}
+                  onApply={(next) => void setGenerator(address, next)}
+                  onCancel={() => setEditingAuto(null)}
+                />
+              )}
+              </Fragment>
+              );
+            })}
           </div>
         )}
-        <p className="note"><Info size={16} />Los cambios se aplican al instante: el master leerá el valor nuevo en su próxima petición.</p>
+        <p className="note"><Info size={16} />Los cambios se aplican al instante: el master leerá el valor nuevo en su próxima petición. Con <Waves size={13} /> un valor cambia solo (rampa, seno, aleatorio, conmutar o copiar de otra posición).</p>
       </section>
 
       <section className="card simTraffic">
@@ -475,6 +513,78 @@ function FaultsPanel({ device, onChange }: { device: VirtualDeviceSummary; onCha
       </label>
     </div>
   );
+}
+
+function GeneratorEditor({ table, address, current, sizes, onApply, onCancel }: {
+  table: SlaveTable;
+  address: number;
+  current: VirtualValueGenerator | undefined;
+  sizes: Record<SlaveTable, number>;
+  onApply: (generator: VirtualValueGenerator | null) => void;
+  onCancel: () => void;
+}) {
+  const bit = isBitTable(table);
+  const [kind, setKind] = useState<VirtualGeneratorKind>(current?.kind ?? (bit ? "toggle" : "ramp"));
+  const [min, setMin] = useState(String(current?.min ?? 0));
+  const [max, setMax] = useState(String(current?.max ?? (bit ? 1 : 100)));
+  const [period, setPeriod] = useState(String((current?.periodMs ?? (bit ? 1000 : 10000)) / 1000));
+  const [sourceTable, setSourceTable] = useState<SlaveTable>(current?.sourceTable ?? table);
+  const [sourceAddress, setSourceAddress] = useState(String(current?.sourceAddress ?? (address === 0 ? 1 : 0)));
+  const [error, setError] = useState("");
+
+  function apply() {
+    const generator: VirtualValueGenerator = {
+      table,
+      address,
+      kind,
+      min: bit ? 0 : Number(min),
+      max: bit ? 1 : Number(max),
+      periodMs: Math.round(Number(period) * 1000),
+      ...(kind === "copy" ? { sourceTable, sourceAddress: Number(sourceAddress) } : {})
+    };
+    if (!bit && (!Number.isInteger(generator.min) || !Number.isInteger(generator.max) || generator.min > generator.max)) return setError("Mínimo y máximo deben ser enteros y el mínimo no puede pasar al máximo.");
+    if (kind !== "copy" && (!Number.isFinite(generator.periodMs) || generator.periodMs < 100)) return setError("El periodo mínimo es 0,1 s.");
+    if (kind === "copy" && (!Number.isInteger(generator.sourceAddress) || generator.sourceAddress! < 0 || generator.sourceAddress! >= sizes[sourceTable])) return setError(`La dirección de origen va de 0 a ${sizes[sourceTable] - 1}.`);
+    onApply(kind === "copy" ? { ...generator, periodMs: 1000 } : generator);
+  }
+
+  return (
+    <div className="simAutoEditor">
+      <label>Tipo
+        <select value={kind} onChange={(event) => setKind(event.target.value as VirtualGeneratorKind)}>
+          {generatorKinds.map((item) => <option key={item} value={item}>{generatorKindLabels[item]}</option>)}
+        </select>
+      </label>
+      {kind === "copy" ? (
+        <>
+          <label>Tabla de origen
+            <select value={sourceTable} onChange={(event) => setSourceTable(event.target.value as SlaveTable)}>
+              {tables.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+            </select>
+          </label>
+          <label>Offset de origen<input inputMode="numeric" value={sourceAddress} onChange={(event) => setSourceAddress(event.target.value)} /></label>
+        </>
+      ) : (
+        <>
+          {!bit && <label>Mínimo<input inputMode="numeric" value={min} onChange={(event) => setMin(event.target.value)} /></label>}
+          {!bit && <label>Máximo<input inputMode="numeric" value={max} onChange={(event) => setMax(event.target.value)} /></label>}
+          <label title={kind === "ramp" || kind === "sine" ? "Duración de un ciclo completo" : "Tiempo entre cambios"}>{kind === "ramp" || kind === "sine" ? "Ciclo (s)" : "Cada (s)"}<input inputMode="decimal" value={period} onChange={(event) => setPeriod(event.target.value.replace(",", "."))} /></label>
+        </>
+      )}
+      <div className="simAutoActions">
+        {error && <span className="simAutoError">{error}</span>}
+        {current && <button className="ghost" onClick={() => onApply(null)}>Quitar</button>}
+        <button className="ghost" onClick={onCancel}>Cancelar</button>
+        <button className="primary" onClick={apply}>Aplicar</button>
+      </div>
+    </div>
+  );
+}
+
+function describeGenerator(generator: VirtualValueGenerator): string {
+  if (generator.kind === "copy") return `Copia ${generator.sourceTable} ${generator.sourceAddress}`;
+  const range = isBitTable(generator.table) ? "" : ` ${generator.min}…${generator.max}`;
+  return `${generatorKindLabels[generator.kind]}${range}, ${generator.periodMs / 1000} s`;
 }
 
 function RegisterInput({ value, onCommit }: { value: number; onCommit: (value: number) => void }) {

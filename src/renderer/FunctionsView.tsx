@@ -1,12 +1,15 @@
 // Vista Funciones: identificación del equipo (FC43/14 y FC17), escritura con
-// máscara (FC22), lectura y escritura en una sola petición (FC23) y envío de
-// una trama escrita a mano en hexadecimal. Funciona igual en RTU, ASCII y TCP.
+// máscara (FC22), lectura y escritura en una sola petición (FC23),
+// diagnóstico (FC07, FC08, FC11, FC12), archivos (FC20, FC21), cola FIFO
+// (FC24), broadcast y envío de una trama escrita a mano en hexadecimal.
 import { useState, type ReactNode } from "react";
-import { Fingerprint, Info, Send, SlidersHorizontal, Terminal } from "lucide-react";
+import { Activity, Archive, Fingerprint, Info, ListOrdered, Megaphone, Send, SlidersHorizontal, Terminal } from "lucide-react";
+import { diagnosticSubFunctions } from "../shared/modbus/functionCodes.js";
 import type { RtuMasterActionResult } from "../shared/modbus/masterActionTypes.js";
 import type { ModbusRequest } from "../shared/modbus/pdu.js";
 import type { Framing } from "../shared/modbus/adu.js";
 import type { SerialOperationResult } from "../shared/serial/types.js";
+import { FrameDecoderIcon, FrameDecoderPanel } from "./FrameDecoderPanel.js";
 import { toDisplayAddress, toProtocolAddress, type AddressMode } from "./addressing.js";
 
 type Outcome = { ok: true; action: RtuMasterActionResult } | { ok: false; error: string };
@@ -57,7 +60,12 @@ export function FunctionsView(props: FunctionsViewProps) {
       <ServerIdCard run={run} />
       <MaskWriteCard run={run} addressMode={props.addressMode} />
       <ReadWriteCard run={run} addressMode={props.addressMode} />
+      <DiagnosticsCard run={run} />
+      <FileRecordCard run={run} />
+      <FifoCard run={run} addressMode={props.addressMode} />
+      <BroadcastCard {...props} />
       <RawFrameCard {...props} />
+      <FrameDecoderCard />
     </div>
   );
 }
@@ -218,6 +226,206 @@ function ReadWriteCard({ run, addressMode }: { run: Run; addressMode: AddressMod
   );
 }
 
+function DiagnosticsCard({ run }: { run: Run }) {
+  const [sub, setSub] = useState(0);
+  const [data, setData] = useState("A537");
+  const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const [label, setLabel] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function send(name: string, request: ModbusRequest) {
+    setBusy(true);
+    setLabel(name);
+    setOutcome(await run(name, request));
+    setBusy(false);
+  }
+
+  async function sendDiagnostic() {
+    try {
+      const word = parseWord(data || "0", "de datos");
+      const name = diagnosticSubFunctions.find((item) => item.code === sub)?.name ?? "";
+      await send(`FC08 ${name}`, { fc: 8, subFunction: sub, data: [word] });
+    } catch (error) {
+      setOutcome({ ok: false, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  const action = outcome?.ok ? outcome.action : undefined;
+  return (
+    <section className="card">
+      <header><h2><Activity size={17} /> Diagnóstico del bus (FC08, FC07, FC11, FC12)</h2></header>
+      <p>Contadores de mensajes, errores de CRC y excepciones que lleva el equipo; eco para probar la línea. Son funciones de las líneas serie: muchos equipos TCP no las tienen.</p>
+      <div className="fnRow">
+        <label className="pf"><span>FC08 subfunción</span>
+          <select value={sub} onChange={(event) => setSub(Number(event.target.value))}>
+            {diagnosticSubFunctions.map((item) => <option key={item.code} value={item.code}>{item.code.toString(16).toUpperCase().padStart(2, "0")} {item.name}</option>)}
+          </select>
+        </label>
+        <label className="pf"><span>Dato (hex)</span><input value={data} onChange={(event) => setData(event.target.value)} /></label>
+        <button className="primary" onClick={() => void sendDiagnostic()} disabled={busy}><Send size={15} />FC08</button>
+        <button onClick={() => void send("FC07 Read Exception Status", { fc: 7 })} disabled={busy}>FC07 Estado</button>
+        <button onClick={() => void send("FC11 Contador de eventos", { fc: 11 })} disabled={busy}>FC11 Contador</button>
+        <button onClick={() => void send("FC12 Registro de eventos", { fc: 12 })} disabled={busy}>FC12 Eventos</button>
+      </div>
+      {sub === 4 ? <p className="fnWarn">Con 04 el equipo deja de responder hasta recibir 01 (Restart Communications). No espera respuesta: verás un timeout.</p> : null}
+      <ResultBox outcome={outcome}>
+        {action ? (
+          <dl>
+            <Fragment label="Petición" value={label} />
+            {action.diagnostic ? <Fragment label="Respuesta" value={`subfunción ${action.diagnostic.subFunction} · dato ${action.diagnostic.data.map((word) => `${word} (0x${word.toString(16).toUpperCase().padStart(4, "0")})`).join(" ")}`} /> : null}
+            {action.exceptionStatus !== undefined ? <Fragment label="Estado" value={`0x${action.exceptionStatus.toString(16).toUpperCase().padStart(2, "0")} · ${action.exceptionStatus.toString(2).padStart(8, "0")}`} /> : null}
+            {action.eventCounter ? <><Fragment label="Ocupado" value={action.eventCounter.status === 0xffff ? "Sí" : "No"} /><Fragment label="Eventos" value={String(action.eventCounter.eventCount)} /></> : null}
+            {action.eventLog ? <><Fragment label="Eventos" value={String(action.eventLog.eventCount)} /><Fragment label="Mensajes" value={String(action.eventLog.messageCount)} /><Fragment label="Últimos" value={<span className="mono">{action.eventLog.events.map((byte) => byte.toString(16).toUpperCase().padStart(2, "0")).join(" ") || "—"}</span>} /></> : null}
+          </dl>
+        ) : null}
+      </ResultBox>
+    </section>
+  );
+}
+
+function FileRecordCard({ run }: { run: Run }) {
+  const [file, setFile] = useState(1);
+  const [record, setRecord] = useState(0);
+  const [length, setLength] = useState(4);
+  const [values, setValues] = useState("10, 20, 30");
+  const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function send(write: boolean) {
+    try {
+      const request: ModbusRequest = write
+        ? { fc: 21, file, record, values: parseValues(values) }
+        : { fc: 20, records: [{ file, record, length }] };
+      setBusy(true);
+      setOutcome(await run(write ? "FC21 Write File Record" : "FC20 Read File Record", request));
+    } catch (error) {
+      setOutcome({ ok: false, error: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const records = outcome?.ok ? outcome.action.fileRecords?.[0] : undefined;
+  return (
+    <section className="card">
+      <header><h2><Archive size={17} /> Registros de archivo (FC20, FC21)</h2></header>
+      <p>Memoria extendida por archivos (1–65535) de 10000 registros, que usan medidores y variadores para históricos y recetas.</p>
+      <div className="fnRow">
+        <label className="pf"><span>Archivo</span><input type="number" min={1} max={65535} value={file} onChange={(event) => setFile(Number(event.target.value))} /></label>
+        <label className="pf"><span>Registro</span><input type="number" min={0} max={9999} value={record} onChange={(event) => setRecord(Number(event.target.value))} /></label>
+        <label className="pf"><span>Cantidad</span><input type="number" min={1} max={124} value={length} onChange={(event) => setLength(Number(event.target.value))} /></label>
+        <button className="primary" onClick={() => void send(false)} disabled={busy}><Send size={15} />Leer FC20</button>
+      </div>
+      <div className="fnRow">
+        <label className="pf"><span>Valores a escribir</span><input value={values} onChange={(event) => setValues(event.target.value)} /></label>
+        <button onClick={() => void send(true)} disabled={busy}><Send size={15} />Escribir FC21</button>
+      </div>
+      <ResultBox outcome={outcome}>
+        {records ? <dl>{records.map((value, index) => <Fragment key={index} label={`${file}.${record + index}`} value={`${value}  (0x${value.toString(16).toUpperCase().padStart(4, "0")})`} />)}</dl> : null}
+      </ResultBox>
+    </section>
+  );
+}
+
+function FifoCard({ run, addressMode }: { run: Run; addressMode: AddressMode }) {
+  const [pointer, setPointer] = useState(() => toDisplayAddress(addressMode, 3, 0));
+  const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function send() {
+    try {
+      const raw = toProtocolAddress(addressMode, 3, pointer);
+      setBusy(true);
+      setOutcome(await run("FC24 Read FIFO Queue", { fc: 24, pointerAddress: raw }));
+    } catch (error) {
+      setOutcome({ ok: false, error: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const fifo = outcome?.ok ? outcome.action.fifo : undefined;
+  return (
+    <section className="card">
+      <header><h2><ListOrdered size={17} /> Cola FIFO (FC24)</h2></header>
+      <p>Lee una cola de hasta 31 registros: el registro del puntero tiene la cantidad y los valores van a continuación.</p>
+      <div className="fnRow">
+        <label className="pf"><span>Puntero</span><input type="number" value={pointer} onChange={(event) => setPointer(Number(event.target.value))} /></label>
+        <button className="primary" onClick={() => void send()} disabled={busy}><Send size={15} />Leer</button>
+      </div>
+      <ResultBox outcome={outcome}>
+        {fifo ? (fifo.length ? <dl>{fifo.map((value, index) => <Fragment key={index} label={`#${index + 1}`} value={`${value}  (0x${value.toString(16).toUpperCase().padStart(4, "0")})`} />)}</dl> : <span>La cola está vacía.</span>) : null}
+      </ResultBox>
+    </section>
+  );
+}
+
+function BroadcastCard(props: FunctionsViewProps) {
+  const [fc, setFc] = useState<5 | 6 | 15 | 16>(6);
+  const [address, setAddress] = useState(() => toDisplayAddress(props.addressMode, 3, 0));
+  const [values, setValues] = useState("1");
+  const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const [busy, setBusy] = useState(false);
+  const isTcp = props.framing === "tcp";
+
+  async function send() {
+    const bridge = window.jwModbus;
+    if (!bridge) return setOutcome({ ok: false, error: "Abre la app de escritorio para enviar peticiones." });
+    if (!props.connected) return setOutcome({ ok: false, error: "Conecta primero por un puerto serie." });
+    try {
+      const table = fc === 5 || fc === 15 ? 1 : 3;
+      const raw = toProtocolAddress(props.addressMode, table, address);
+      const list = values.split(/[\s,;]+/).filter(Boolean);
+      const bits = list.map((text) => ["1", "ON", "TRUE"].includes(text.toUpperCase()));
+      const request: ModbusRequest =
+        fc === 5 ? { fc, address: raw, value: bits[0] ?? false }
+        : fc === 15 ? { fc, startAddress: raw, values: bits }
+        : fc === 6 ? { fc, address: raw, value: parseValues(values)[0] }
+        : { fc, startAddress: raw, values: parseValues(values) };
+      setBusy(true);
+      const at = new Date();
+      const result = await bridge.modbus.execute({ unitId: 0, request, timeoutMs: props.timeoutMs });
+      props.onResult(`Broadcast FC${fc}`, 0, result, at);
+      setOutcome(result.ok ? { ok: true, action: result.value } : { ok: false, error: result.error });
+    } catch (error) {
+      setOutcome({ ok: false, error: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="card">
+      <header><h2><Megaphone size={17} /> Broadcast (ID 0)</h2></header>
+      <p>Una escritura que reciben todos los slaves del bus a la vez; ninguno responde. Solo en RS-485 (RTU o ASCII).</p>
+      <div className="fnRow">
+        <label className="pf"><span>Función</span>
+          <select value={fc} onChange={(event) => setFc(Number(event.target.value) as 5 | 6 | 15 | 16)}>
+            <option value={5}>FC05 Una coil</option>
+            <option value={6}>FC06 Un registro</option>
+            <option value={15}>FC15 Varias coils</option>
+            <option value={16}>FC16 Varios registros</option>
+          </select>
+        </label>
+        <label className="pf"><span>Dirección</span><input type="number" value={address} onChange={(event) => setAddress(Number(event.target.value))} /></label>
+        <label className="pf"><span>{fc === 5 || fc === 15 ? "Valores (ON/OFF)" : "Valores"}</span><input value={values} onChange={(event) => setValues(event.target.value)} /></label>
+        <button className="primary" onClick={() => void send()} disabled={busy || isTcp} title={isTcp ? "En Modbus TCP el ID 0 no es broadcast" : undefined}><Send size={15} />Enviar a todos</button>
+      </div>
+      <ResultBox outcome={outcome}>{outcome?.ok ? <span>{outcome.action.summary}</span> : null}</ResultBox>
+    </section>
+  );
+}
+
+function parseValues(text: string): number[] {
+  const parsed = text.split(/[\s,;]+/).filter(Boolean).map((item) => {
+    const value = /^0x/i.test(item) ? parseInt(item, 16) : Number(item);
+    if (!Number.isInteger(value) || value < 0 || value > 0xffff) throw new RangeError(`Valor fuera de 0–65535: ${item}`);
+    return value;
+  });
+  if (parsed.length === 0) throw new RangeError("Escribe al menos un valor");
+  return parsed;
+}
+
 function RawFrameCard(props: FunctionsViewProps) {
   const [hex, setHex] = useState(RAW_EXAMPLE);
   const [addCheck, setAddCheck] = useState(true);
@@ -262,6 +470,16 @@ function RawFrameCard(props: FunctionsViewProps) {
           </dl>
         ) : null}
       </ResultBox>
+    </section>
+  );
+}
+
+function FrameDecoderCard() {
+  return (
+    <section className="card rawFull">
+      <header><h2><FrameDecoderIcon size={17} /> Decodificador de tramas</h2></header>
+      <p>Pega una trama capturada (de esta app, de otro programa o de un osciloscopio). Detecta si es RTU, ASCII o TCP, revisa el CRC, el LRC o la cabecera MBAP y desarma cada campo. No envía nada.</p>
+      <FrameDecoderPanel />
     </section>
   );
 }

@@ -1,11 +1,13 @@
 // Vista Registros: varias ventanas de sondeo en paralelo, cada una con su
 // slave, función, bloque, intervalo y formato de datos. Doble clic en un
 // valor para escribirlo; casilla de gráfica para trazarlo; registro a CSV.
-import { useEffect, useMemo, useState, useSyncExternalStore, type KeyboardEvent } from "react";
-import { CircleDot, FileDown, Info, Pause, Play, Plus, RefreshCw, Square, Trash2 } from "lucide-react";
+import { Fragment, useEffect, useMemo, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { Bell, CircleDot, FileDown, Sheet, Info, Link2, Pause, Play, Plug, Plus, RefreshCw, SlidersHorizontal, Square, Trash2, Unplug } from "lucide-react";
+import { INTERNAL_SIMULATOR_PATH, type SerialPortConfig, type SerialPortDescriptor } from "../shared/serial/types.js";
 import {
   MIN_POLL_INTERVAL_MS,
   isBitFunction,
+  linkLabel,
   pollEngine,
   pollFunctionLabels,
   pollRows,
@@ -24,6 +26,7 @@ import {
   type ByteOrder,
   type RegisterFormat
 } from "../shared/modbus/dataFormats.js";
+import { DEFAULT_ROW_SCALE, isNeutralScale, sanitizeRowScale, type RowScale } from "./rowScaling.js";
 import "./poll.css";
 
 const SERIES_COLORS = ["#00c8ff", "#69d945", "#ffab25", "#a66cff", "#ff5252", "#ff6fb5", "#3ee0c5", "#f5e663"];
@@ -67,7 +70,7 @@ export function PollView(props: {
         <p><Info size={15} />Direcciones en {addressModeLabels[props.addressMode].toLowerCase()}. Doble clic en un valor para escribirlo.</p>
         <div className="pollHeaderActions">
           <button className="ghost" onClick={addWindow}><Plus size={15} />Nueva ventana</button>
-          <button onClick={() => windows.forEach((window) => pollEngine.start(window.def.id))} disabled={!props.connected || windows.length === 0}><Play size={15} />Iniciar todas</button>
+          <button onClick={() => windows.forEach((window) => { if (props.connected || window.def.link) pollEngine.start(window.def.id); })} disabled={windows.length === 0 || (!props.connected && !windows.some((window) => window.def.link))}><Play size={15} />Iniciar todas</button>
           <button onClick={() => pollEngine.stopAll()} disabled={runningCount === 0}><Square size={14} />Detener todas</button>
         </div>
       </header>
@@ -84,6 +87,7 @@ export function PollView(props: {
             <span className="pollListText">
               <strong>{window.def.name}</strong>
               <small>ID {window.def.unitId} · FC0{window.def.fc} · {toDisplayAddress(props.addressMode, window.def.fc, window.def.start)} ×{window.def.quantity}</small>
+              {window.def.link ? <small className={`pollLinkTag ${window.rt.linkConnected ? "on" : ""}`}><Link2 size={11} />{linkLabel(window.def.link)}</small> : null}
             </span>
             {window.rt.running ? <RefreshCw size={14} className="spin" /> : null}
             {window.rt.logPath ? <CircleDot size={14} className="recording" /> : null}
@@ -105,6 +109,7 @@ function PollWindow({ window, addressMode, connected, onMessage }: { window: Pol
   const [startText, setStartText] = useState(() => String(toDisplayAddress(addressMode, def.fc, def.start)));
   const [startError, setStartError] = useState<string | null>(null);
   const [writing, setWriting] = useState(false);
+  const [scaling, setScaling] = useState<number | null>(null);
 
   useEffect(() => {
     setStartText(String(toDisplayAddress(addressMode, def.fc, def.start)));
@@ -158,6 +163,14 @@ function PollWindow({ window, addressMode, connected, onMessage }: { window: Pol
     update({ charted: def.charted.includes(raw) ? def.charted.filter((value) => value !== raw) : [...def.charted, raw] });
   }
 
+  function setRowScale(raw: number, scale: RowScale | null) {
+    const rowScales = { ...def.rowScales };
+    const clean = scale ? sanitizeRowScale(scale) : null;
+    if (!clean || isNeutralScale(clean)) delete rowScales[raw];
+    else rowScales[raw] = clean;
+    update({ rowScales });
+  }
+
   function setRowFormat(raw: number, format: RegisterFormat) {
     const rowFormats = { ...def.rowFormats };
     if (format === def.format) delete rowFormats[raw];
@@ -166,10 +179,11 @@ function PollWindow({ window, addressMode, connected, onMessage }: { window: Pol
   }
 
   const bits = isBitFunction(def.fc);
+  const canRead = def.link ? true : connected;
   const success = rt.reads > 0 ? Math.round((rt.ok / rt.reads) * 100) : null;
 
   return (
-    <section className="pollMain">
+    <section className={`pollMain ${def.link ? "hasLink" : ""}`}>
       <div className="pollConfig card">
         <label className="pf name"><span>Nombre</span><input value={def.name} onChange={(event) => update({ name: event.target.value })} /></label>
         <label className="pf"><span>Slave ID</span><input type="number" min={0} max={255} value={def.unitId} onChange={(event) => update({ unitId: Number(event.target.value) })} /></label>
@@ -190,17 +204,25 @@ function PollWindow({ window, addressMode, connected, onMessage }: { window: Pol
             {registerFormats.map((format) => <option key={format} value={format}>{registerFormatLabels[format]}</option>)}
           </select>
         </label>
+        <label className="pf wide" title="Cada ventana puede tener su propio puerto COM o IP, para sondear varias redes a la vez">
+          <span>Conexión</span>
+          <select value={def.link ? "own" : "main"} onChange={(event) => update({ link: event.target.value === "own" ? defaultLink() : null })}>
+            <option value="main">Principal (Dispositivos)</option>
+            <option value="own">Propia de esta ventana</option>
+          </select>
+        </label>
         <label className="pf wide"><span>Orden de bytes</span>
           <select value={def.byteOrder} disabled={bits} onChange={(event) => update({ byteOrder: event.target.value as ByteOrder })}>
             {byteOrders.map((order) => <option key={order} value={order}>{byteOrderLabels[order]}</option>)}
           </select>
         </label>
         <div className="pollActions">
-          <button onClick={() => void pollEngine.readOnce(def.id)} disabled={!connected || rt.reading}><RefreshCw size={15} />Leer una vez</button>
+          <button onClick={() => void pollEngine.readOnce(def.id)} disabled={!canRead || rt.reading}><RefreshCw size={15} />Leer una vez</button>
           {rt.running
             ? <button className="danger-btn" onClick={() => pollEngine.stop(def.id)}><Pause size={15} />Detener</button>
-            : <button className="primary" onClick={() => pollEngine.start(def.id)} disabled={!connected}><Play size={15} />Sondear</button>}
+            : <button className="primary" onClick={() => pollEngine.start(def.id)} disabled={!canRead}><Play size={15} />Sondear</button>}
           <button className={rt.logPath ? "recordingBtn" : ""} onClick={() => void toggleLog()}><FileDown size={15} />{rt.logPath ? "Detener CSV" : "Registrar CSV"}</button>
+          <button className={rt.excel ? "recordingBtn" : ""} title="Escribe los valores en una hoja del libro abierto en Excel (Windows con Excel instalado)" onClick={() => void pollEngine.toggleExcel(def.id).then((error) => onMessage(error ?? (rt.excel ? "Excel en vivo detenido." : `Excel en vivo: hoja «${def.name}».`)))}><Sheet size={15} />{rt.excel ? "Detener Excel" : "Excel en vivo"}</button>
           <label className="inlineCheck" title={bits ? "Escribe con FC15 en vez de FC5" : "Escribe con FC16 aunque sea un solo registro"}>
             <input type="checkbox" checked={forceMultiple} onChange={(event) => setForceMultiple(event.target.checked)} />
             Escribir con {bits ? "FC15" : "FC16"}
@@ -208,6 +230,8 @@ function PollWindow({ window, addressMode, connected, onMessage }: { window: Pol
           <button className="ghost iconOnly" title="Eliminar ventana" onClick={() => pollEngine.remove(def.id)}><Trash2 size={15} /></button>
         </div>
       </div>
+
+      {def.link ? <LinkEditor windowId={def.id} link={def.link} connected={rt.linkConnected} running={rt.running} onChange={(link) => update({ link })} onMessage={onMessage} /> : null}
 
       <div className={`pollStatus ${statusTone(window)}`}>
         <span className={`pollDot ${statusTone(window)}`} />
@@ -222,11 +246,12 @@ function PollWindow({ window, addressMode, connected, onMessage }: { window: Pol
 
       <div className="pollTable card">
         <div className={`ptr phead ${bits ? "bits" : ""}`}>
-          <span>Dirección</span><span>Alias</span>{bits ? null : <span>Formato</span>}<span>Valor</span><span>Hex</span><span title="Graficar">Gráf.</span>
+          <span>Dirección</span><span>Alias</span>{bits ? null : <span>Formato</span>}<span>Valor</span><span>Hex</span><span title="Graficar">Gráf.</span><span title="Escala, unidad y alarma">Escala</span>
         </div>
         <div className="pollRows">
           {rows.map((row) => (
-            <div key={row.raw} className={`ptr ${bits ? "bits" : ""} ${row.continuation ? "cont" : ""}`}>
+            <Fragment key={row.raw}>
+            <div className={`ptr ${bits ? "bits" : ""} ${row.continuation ? "cont" : ""} ${row.alarm ? `alarm-${row.alarm}` : ""}`}>
               <span className="paddr">{row.display}</span>
               <span><input className="alias" value={def.aliases[row.raw] ?? ""} placeholder="—" onChange={(event) => update({ aliases: withAlias(def.aliases, row.raw, event.target.value) })} /></span>
               {bits ? null : (
@@ -245,13 +270,121 @@ function PollWindow({ window, addressMode, connected, onMessage }: { window: Pol
               </span>
               <span className="phex">{hexOf(row.rawValue)}</span>
               <span>{row.continuation ? null : <input type="checkbox" checked={def.charted.includes(row.raw)} onChange={() => toggleChart(row.raw)} />}</span>
+              <span>{row.continuation ? null : (
+                <button className={`ghost iconOnly scaleBtn ${def.rowScales[row.raw] ? "on" : ""}`} title={def.rowScales[row.raw] ? "Escala o alarma configurada: editar" : "Escala, unidad y alarma"} onClick={() => setScaling(scaling === row.raw ? null : row.raw)}>
+                  {row.alarm ? <Bell size={13} /> : <SlidersHorizontal size={13} />}
+                </button>
+              )}</span>
             </div>
+            {scaling === row.raw ? <ScaleEditor bits={bits} scale={def.rowScales[row.raw] ?? DEFAULT_ROW_SCALE} onSave={(scale) => { setRowScale(row.raw, scale); setScaling(null); }} onClear={() => { setRowScale(row.raw, null); setScaling(null); }} onClose={() => setScaling(null)} /> : null}
+            </Fragment>
           ))}
         </div>
       </div>
 
       <PollChart window={window} addressMode={addressMode} />
     </section>
+  );
+}
+
+function defaultLink(): SerialPortConfig {
+  return { path: "", baudRate: 9600, dataBits: 8, parity: "none", stopBits: 1, transport: "serial", framing: "rtu" };
+}
+
+function LinkEditor({ windowId, link, connected, running, onChange, onMessage }: {
+  windowId: string;
+  link: SerialPortConfig;
+  connected: boolean;
+  running: boolean;
+  onChange: (link: SerialPortConfig) => void;
+  onMessage: (text: string) => void;
+}) {
+  const [ports, setPorts] = useState<SerialPortDescriptor[]>([]);
+  const [busy, setBusy] = useState(false);
+  const tcp = link.transport === "tcp";
+
+  async function refresh() {
+    const result = await globalThis.window?.jwModbus?.serial.listPorts();
+    if (result?.ok) setPorts(result.value);
+  }
+
+  useEffect(() => { void refresh(); }, []);
+
+  async function toggle() {
+    setBusy(true);
+    if (connected) await pollEngine.disconnectLink(windowId);
+    else {
+      const error = await pollEngine.connectLink(windowId);
+      onMessage(error ?? `Ventana conectada a ${linkLabel(link)}.`);
+    }
+    setBusy(false);
+  }
+
+  const set = (patch: Partial<SerialPortConfig>) => onChange({ ...link, ...patch });
+  const portOptions = [...ports.map((port) => port.path), INTERNAL_SIMULATOR_PATH];
+  if (link.path && !portOptions.includes(link.path)) portOptions.unshift(link.path);
+
+  return (
+    <div className={`pollLink card ${connected ? "on" : ""}`}>
+      <strong><Link2 size={15} />Conexión de esta ventana</strong>
+      <label className="pf"><span>Tipo</span>
+        <select value={tcp ? "tcp" : "serial"} disabled={connected} onChange={(event) => onChange(event.target.value === "tcp"
+          ? { path: "", baudRate: 0, transport: "tcp", host: "", tcpPort: 502, tcpFraming: "mbap", netProtocol: "tcp" }
+          : defaultLink())}>
+          <option value="serial">Serie</option>
+          <option value="tcp">Red (TCP/UDP)</option>
+        </select>
+      </label>
+      {tcp ? (
+        <>
+          <label className="pf wide"><span>IP o equipo</span><input value={link.host ?? ""} placeholder="192.168.1.10" disabled={connected} onChange={(event) => set({ host: event.target.value })} /></label>
+          <label className="pf"><span>Puerto</span><input type="number" min={1} max={65535} value={link.tcpPort ?? 502} disabled={connected} onChange={(event) => set({ tcpPort: Number(event.target.value) })} /></label>
+          <label className="pf"><span>Red</span>
+            <select value={link.netProtocol === "udp" ? "udp" : "tcp"} disabled={connected} onChange={(event) => set({ netProtocol: event.target.value === "udp" ? "udp" : "tcp" })}>
+              <option value="tcp">TCP</option>
+              <option value="udp">UDP</option>
+            </select>
+          </label>
+          <label className="pf wide"><span>Protocolo</span>
+            <select value={link.tcpFraming ?? "mbap"} disabled={connected} onChange={(event) => set({ tcpFraming: event.target.value === "rtu" ? "rtu" : "mbap" })}>
+              <option value="mbap">Modbus (MBAP)</option>
+              <option value="rtu">RTU encapsulado</option>
+            </select>
+          </label>
+        </>
+      ) : (
+        <>
+          <label className="pf wide"><span>Puerto</span>
+            <select value={link.path} disabled={connected} onFocus={() => void refresh()} onChange={(event) => set({ path: event.target.value })}>
+              <option value="">Elige un puerto</option>
+              {portOptions.map((path) => <option key={path} value={path}>{path === INTERNAL_SIMULATOR_PATH ? "Simulador interno" : path}</option>)}
+            </select>
+          </label>
+          <label className="pf"><span>Protocolo</span>
+            <select value={link.framing ?? "rtu"} disabled={connected} onChange={(event) => set({ framing: event.target.value === "ascii" ? "ascii" : "rtu" })}>
+              <option value="rtu">RTU</option>
+              <option value="ascii">ASCII</option>
+            </select>
+          </label>
+          <label className="pf"><span>Baudios</span>
+            <select value={link.baudRate} disabled={connected} onChange={(event) => set({ baudRate: Number(event.target.value) })}>
+              {[1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200].map((baud) => <option key={baud} value={baud}>{baud}</option>)}
+            </select>
+          </label>
+          <label className="pf"><span>Formato</span>
+            <select value={`${link.dataBits ?? 8}${(link.parity ?? "none")[0].toUpperCase()}${link.stopBits ?? 1}`} disabled={connected} onChange={(event) => {
+              const [data, parity, stop] = event.target.value.split("");
+              set({ dataBits: data === "7" ? 7 : 8, parity: parity === "E" ? "even" : parity === "O" ? "odd" : "none", stopBits: stop === "2" ? 2 : 1 });
+            }}>
+              {["8N1", "8N2", "8E1", "8O1", "7E1", "7O1", "7N2"].map((format) => <option key={format} value={format}>{format}</option>)}
+            </select>
+          </label>
+        </>
+      )}
+      <button className={connected ? "danger-btn" : "primary"} disabled={busy || (connected && running)} title={connected && running ? "Detén el sondeo para desconectar" : undefined} onClick={() => void toggle()}>
+        {connected ? <><Unplug size={15} />Desconectar</> : <><Plug size={15} />Conectar</>}
+      </button>
+    </div>
   );
 }
 
@@ -347,4 +480,53 @@ function fmtNumber(value: number): string {
   if (Number.isInteger(value)) return String(value);
   const abs = Math.abs(value);
   return value.toFixed(abs >= 100 ? 1 : abs >= 1 ? 2 : 4);
+}
+
+/** Inline editor for a row's scaling (value = raw × gain + offset), unit and alarm limits. */
+function ScaleEditor({ bits, scale, onSave, onClear, onClose }: { bits: boolean; scale: RowScale; onSave: (scale: RowScale) => void; onClear: () => void; onClose: () => void }) {
+  const [draft, setDraft] = useState(() => ({
+    gain: String(scale.gain),
+    offset: String(scale.offset),
+    unit: scale.unit,
+    decimals: scale.decimals === null ? "" : String(scale.decimals),
+    low: scale.low === null ? "" : String(scale.low),
+    high: scale.high === null ? "" : String(scale.high),
+    bitAlarm: scale.bitAlarm ?? ""
+  }));
+  const set = (key: keyof typeof draft) => (event: { target: { value: string } }) => setDraft((current) => ({ ...current, [key]: event.target.value }));
+  const num = (text: string) => text.trim().replace(",", ".");
+  const save = () => onSave(sanitizeRowScale({
+    gain: Number(num(draft.gain) || "1"),
+    offset: Number(num(draft.offset) || "0"),
+    unit: draft.unit.trim(),
+    decimals: draft.decimals === "" ? null : Number(draft.decimals),
+    low: draft.low === "" ? null : Number(num(draft.low)),
+    high: draft.high === "" ? null : Number(num(draft.high)),
+    bitAlarm: draft.bitAlarm === "on" || draft.bitAlarm === "off" ? draft.bitAlarm : null
+  }));
+
+  return (
+    <div className="scaleEditor" onKeyDown={(event) => { if (event.key === "Enter") save(); if (event.key === "Escape") onClose(); }}>
+      {bits ? (
+        <label><span>Alarma si el bit está</span>
+          <select value={draft.bitAlarm} onChange={set("bitAlarm")}><option value="">Sin alarma</option><option value="on">ON</option><option value="off">OFF</option></select>
+        </label>
+      ) : (
+        <>
+          <label title="valor = crudo × ganancia + desplazamiento"><span>Ganancia</span><input value={draft.gain} onChange={set("gain")} /></label>
+          <label><span>Desplazamiento</span><input value={draft.offset} onChange={set("offset")} /></label>
+          <label><span>Unidad</span><input value={draft.unit} placeholder="bar, °C, %" onChange={set("unit")} /></label>
+          <label><span>Decimales</span><input type="number" min={0} max={6} value={draft.decimals} placeholder="auto" onChange={set("decimals")} /></label>
+          <label><span>Alarma bajo</span><input value={draft.low} placeholder="—" onChange={set("low")} /></label>
+          <label><span>Alarma alto</span><input value={draft.high} placeholder="—" onChange={set("high")} /></label>
+        </>
+      )}
+      <div className="scaleActions">
+        <button className="primary" onClick={save}>Aplicar</button>
+        <button onClick={onClear}>Quitar</button>
+        <button className="ghost" onClick={onClose}>Cerrar</button>
+      </div>
+      {bits ? null : <small>Valor mostrado = crudo × ganancia + desplazamiento. Al escribir se usa la cuenta inversa.</small>}
+    </div>
+  );
 }

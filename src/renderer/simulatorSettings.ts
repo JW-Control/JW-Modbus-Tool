@@ -20,7 +20,8 @@ export function normalizeSimulatorSettings(input: unknown): SlaveSimulatorSettin
     framing: source.framing === "ascii" ? "ascii" : "rtu",
     tcpHost: source.tcpHost === "127.0.0.1" ? "127.0.0.1" : "0.0.0.0",
     tcpPort: Number.isInteger(source.tcpPort) && source.tcpPort! >= 1 && source.tcpPort! <= 65535 ? source.tcpPort : 502,
-    tcpFraming: source.tcpFraming === "rtu" ? "rtu" : "tcp"
+    tcpFraming: source.tcpFraming === "rtu" ? "rtu" : "tcp",
+    tcpUdp: source.tcpUdp === true
   };
 }
 

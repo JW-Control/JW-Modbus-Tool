@@ -5,20 +5,25 @@ import { FunctionCode } from "./functionCodes.js";
 import { buildRtuFrame } from "./rtuFrame.js";
 import {
   createSlaveDataModel,
+  createSlaveDiagnostics,
   defaultSlaveIdentity,
   exceptionPdu,
   handleSlavePdu,
   type SlaveDataModel,
+  type SlaveDiagnostics,
   type SlaveFrameResult,
   type SlaveIdentity,
   type SlavePduResult
 } from "./slaveResponses.js";
 import { findVirtualDeviceTemplate } from "../slave/templates.js";
+import { generatorValue, sanitizeGenerators } from "../slave/valueGenerators.js";
+import { virtualFaultModes } from "../slave/types.js";
 import type {
   SetVirtualValueRequest,
   SlaveTable,
   VirtualDeviceConfig,
   VirtualDeviceFaults,
+  VirtualValueGenerator,
   VirtualDeviceLabels,
   VirtualDeviceSizes,
   VirtualDeviceSnapshot,
@@ -51,6 +56,10 @@ interface VirtualSlaveDevice {
   faults: VirtualDeviceFaults;
   model: SlaveDataModel;
   requests: number;
+  diagnostics: SlaveDiagnostics;
+  generators: VirtualValueGenerator[];
+  /** Last period index each `random` generator used, by position key. */
+  randomSteps: Map<string, number>;
 }
 
 export type VirtualBusFrameResult = (
@@ -79,7 +88,18 @@ export type VirtualBusPduResult = (
   | { kind: "silenced"; summary: string }
   | { kind: "ignored"; reason: "frame-error" | "unit-id-mismatch"; summary: string }
 ) &
-  BusMeta & { corrupt?: boolean };
+  BusMeta & {
+    corrupt?: boolean;
+    /** "truncated" fault: the transport sends only part of the frame. */
+    truncate?: boolean;
+    /** "wrong-unit" fault: the transport answers with this unit id. */
+    replyUnitId?: number;
+  };
+
+/** Cuts a response so it ends early (no CRC, no CR LF, or less than MBAP announces). */
+function truncateFrame(frame: Uint8Array): Uint8Array {
+  return frame.slice(0, Math.max(2, frame.length - Math.max(3, Math.ceil(frame.length / 3))));
+}
 
 /** Several virtual slaves sharing one RTU line, each answering its own unit id. */
 export class VirtualSlaveBus {
@@ -121,7 +141,10 @@ export class VirtualSlaveBus {
         holdingRegisterCount: resolvedSizes.holdingRegisters,
         inputRegisterCount: resolvedSizes.inputRegisters
       }),
-      requests: 0
+      requests: 0,
+      diagnostics: createSlaveDiagnostics(),
+      generators: [],
+      randomSteps: new Map()
     };
 
     this.devices.set(unitId, device);
@@ -176,6 +199,41 @@ export class VirtualSlaveBus {
     return summarize(device);
   }
 
+  setGenerators(unitId: number, generators: VirtualValueGenerator[]): VirtualDeviceSummary {
+    const device = this.requireDevice(unitId);
+    device.generators = sanitizeGenerators(generators, tableSizes(device.model));
+    device.randomSteps.clear();
+    return summarize(device);
+  }
+
+  /** True while any device has automatic values, so the simulator keeps its timer running. */
+  hasGenerators(): boolean {
+    return [...this.devices.values()].some((device) => device.generators.length > 0);
+  }
+
+  /** Applies every automatic value at `elapsedMs` and returns the devices that changed. */
+  tickGenerators(elapsedMs: number, random: () => number = Math.random): number[] {
+    const changed: number[] = [];
+    for (const device of this.sortedDevices()) {
+      let touched = false;
+      for (const generator of device.generators) {
+        const table = device.model[generator.table] as Array<number | boolean>;
+        const key = `${generator.table}:${generator.address}`;
+        const source = generator.kind === "copy" && generator.sourceTable !== undefined && generator.sourceAddress !== undefined
+          ? (device.model[generator.sourceTable] as Array<number | boolean>)[generator.sourceAddress]
+          : undefined;
+        const next = generatorValue(generator, elapsedMs, table[generator.address], source, random, device.randomSteps.get(key));
+        if (generator.kind === "random") device.randomSteps.set(key, Math.floor(elapsedMs / generator.periodMs));
+        if (next !== table[generator.address]) {
+          table[generator.address] = next;
+          touched = true;
+        }
+      }
+      if (touched) changed.push(device.unitId);
+    }
+    return changed;
+  }
+
   exportDevices(): VirtualDeviceConfig[] {
     return this.sortedDevices().map((device) => ({
       unitId: device.unitId,
@@ -183,6 +241,7 @@ export class VirtualSlaveBus {
       template: device.template,
       labels: cloneLabels(device.labels),
       faults: { ...device.faults },
+      generators: device.generators.map((generator) => ({ ...generator })),
       values: {
         coils: [...device.model.coils],
         discreteInputs: [...device.model.discreteInputs],
@@ -222,7 +281,10 @@ export class VirtualSlaveBus {
         labels: cloneLabels(config.labels ?? {}),
         faults: resolveFaults({ ...noFaults, ...config.faults }),
         model,
-        requests: 0
+        requests: 0,
+        diagnostics: createSlaveDiagnostics(),
+        generators: sanitizeGenerators(config.generators, tableSizes(model)),
+        randomSteps: new Map()
       });
     }
 
@@ -243,32 +305,35 @@ export class VirtualSlaveBus {
 
     if (!parsed.checkOk) {
       const reason = parsed.checkError === "Error de LRC" ? "crc-error" : "frame-error";
+      if (reason === "crc-error") this.countCommError();
       return { kind: "ignored", reason, summary: parsed.checkError ?? "Trama inválida", unitId, functionCode, changedUnitIds: [], fault: null };
     }
 
     const result = this.handleRequest(parsed.unitId, parsed.pdu);
 
     if (result.kind !== "response") {
-      const { corrupt: _corrupt, ...rest } = result;
+      const { corrupt: _corrupt, truncate: _truncate, replyUnitId: _reply, ...rest } = result;
       return rest as VirtualBusFrameResult;
     }
 
     let response: Uint8Array;
 
     if (framing === "ascii") {
-      response = buildAsciiAdu(parsed.unitId, result.pdu);
+      response = buildAsciiAdu(result.replyUnitId ?? parsed.unitId, result.pdu);
       if (result.corrupt) {
         // Damage the LRC characters (just before CR LF).
         response[response.length - 3] = response[response.length - 3] === 0x30 ? 0x31 : 0x30;
       }
     } else {
-      response = buildMbapAdu(parsed.transactionId ?? 0, parsed.unitId, result.pdu);
+      response = buildMbapAdu(parsed.transactionId ?? 0, result.replyUnitId ?? parsed.unitId, result.pdu);
       if (result.corrupt) {
         // No CRC on TCP: a wrong protocol id makes the reply just as invalid.
         response[2] = 0xff;
         response[3] = 0xff;
       }
     }
+
+    if (result.truncate) response = truncateFrame(response);
 
     return {
       kind: "response",
@@ -300,21 +365,24 @@ export class VirtualSlaveBus {
     const functionCode = frame[1];
 
     if (!hasValidCrc(frame)) {
+      this.countCommError();
       return { kind: "ignored", reason: "crc-error", summary: "Error de CRC", unitId, functionCode, changedUnitIds: [], fault: null };
     }
 
     const result = this.handleRequest(unitId, frame.slice(1, -2));
 
     if (result.kind !== "response") {
-      const { corrupt: _corrupt, ...rest } = result;
+      const { corrupt: _corrupt, truncate: _truncate, replyUnitId: _reply, ...rest } = result;
       return rest as VirtualBusFrameResult;
     }
 
-    const response = buildRtuFrame(unitId, result.pdu);
+    let response = buildRtuFrame(result.replyUnitId ?? unitId, result.pdu);
 
     if (result.corrupt) {
       response[response.length - 1] ^= 0xff;
     }
+
+    if (result.truncate) response = truncateFrame(response);
 
     return {
       kind: "response",
@@ -340,6 +408,8 @@ export class VirtualSlaveBus {
       return { kind: "ignored", reason: "frame-error", summary: "PDU vacía", unitId, functionCode, changedUnitIds: [], fault: null };
     }
 
+    this.devices.forEach((each) => { each.diagnostics.busMessages += 1; });
+
     if (unitId === 0) {
       return this.handleBroadcast(pdu);
     }
@@ -359,6 +429,15 @@ export class VirtualSlaveBus {
     }
 
     device.requests += 1;
+    const diag = device.diagnostics;
+    diag.serverMessages += 1;
+    const restart = pdu[0] === FunctionCode.Diagnostics && pdu.length >= 3 && pdu[1] === 0 && pdu[2] === 1;
+
+    if (diag.listenOnly && !restart) {
+      diag.noResponse += 1;
+      return { kind: "silenced", summary: "Modo solo escucha (FC08/04): no responde", unitId, functionCode, changedUnitIds: [], fault: null };
+    }
+
     const faults = device.faults;
     const fault = faults.mode === "none" && faults.delayMs === 0 ? null : { ...faults };
 
@@ -378,12 +457,27 @@ export class VirtualSlaveBus {
       };
     }
 
-    const result = handleSlavePdu(pdu, device.model, { unitId, isBroadcast: false, identity: identityOf(device) });
+    const result = handleSlavePdu(pdu, device.model, { unitId, isBroadcast: false, identity: identityOf(device), diagnostics: diag });
+    recordEvent(diag, pdu[0], result);
     const wroteValues = writeFunctionCodes.has(pdu[0]) && result.kind === "response" && !isExceptionFunctionCode(result.pdu[0]);
     const changedUnitIds = wroteValues ? [unitId] : [];
 
     if (faults.mode === "bad-crc" && result.kind === "response") {
       return { ...result, summary: `${result.summary} (CRC corrupto)`, unitId, functionCode, changedUnitIds, fault, corrupt: true };
+    }
+
+    if (faults.mode === "truncated" && result.kind === "response") {
+      return { ...result, summary: `${result.summary} (trama cortada)`, unitId, functionCode, changedUnitIds, fault, truncate: true };
+    }
+
+    if (faults.mode === "wrong-unit" && result.kind === "response") {
+      const replyUnitId = (unitId % 247) + 1;
+      return { ...result, summary: `${result.summary} (responde como ID ${replyUnitId})`, unitId, functionCode, changedUnitIds, fault, replyUnitId };
+    }
+
+    if (faults.mode === "wrong-count" && result.kind === "response") {
+      const short = shortenByteCount(result.pdu);
+      if (short) return { ...result, pdu: short, summary: `${result.summary} (cantidad de datos equivocada)`, unitId, functionCode, changedUnitIds, fault };
     }
 
     return { ...result, unitId, functionCode, changedUnitIds, fault };
@@ -409,12 +503,18 @@ export class VirtualSlaveBus {
     const listening = devices.filter((device) => device.faults.mode !== "no-response");
     const results = listening.map((device) => {
       device.requests += 1;
-      return handleSlavePdu(pdu, device.model, { unitId: device.unitId, isBroadcast: true, identity: identityOf(device) });
+      const result = handleSlavePdu(pdu, device.model, { unitId: device.unitId, isBroadcast: true, identity: identityOf(device), diagnostics: device.diagnostics });
+      device.diagnostics.noResponse += 1;
+      return result;
     });
     const changedUnitIds = writeFunctionCodes.has(functionCode) ? listening.map((device) => device.unitId) : [];
     const first = results[0] ?? { kind: "silenced" as const, summary: "Broadcast ignorado: todos los dispositivos están sin respuesta" };
 
     return { ...first, unitId: 0, functionCode, changedUnitIds, fault: null } as VirtualBusPduResult;
+  }
+
+  private countCommError(): void {
+    this.devices.forEach((device) => { device.diagnostics.busCommErrors += 1; });
   }
 
   private sortedDevices(): VirtualSlaveDevice[] {
@@ -430,6 +530,25 @@ export class VirtualSlaveBus {
 
     return device;
   }
+}
+
+/** "wrong-count" fault: one register (or one byte of bits) less than asked, with a matching byte count. */
+function shortenByteCount(pdu: Uint8Array): Uint8Array | null {
+  const withCount = [FunctionCode.ReadCoils, FunctionCode.ReadDiscreteInputs, FunctionCode.ReadHoldingRegisters, FunctionCode.ReadInputRegisters, FunctionCode.ReadWriteMultipleRegisters];
+  if (!withCount.includes(pdu[0]) || pdu.length < 3) return null;
+  const drop = pdu[0] <= FunctionCode.ReadDiscreteInputs ? 1 : 2;
+  const short = pdu.slice(0, pdu.length - drop);
+  short[1] = pdu[1] - drop;
+  return short;
+}
+
+function tableSizes(model: SlaveDataModel): Record<SlaveTable, number> {
+  return {
+    coils: model.coils.length,
+    discreteInputs: model.discreteInputs.length,
+    holdingRegisters: model.holdingRegisters.length,
+    inputRegisters: model.inputRegisters.length
+  };
 }
 
 function assertUnitId(unitId: unknown): asserts unitId is number {
@@ -449,7 +568,7 @@ function resolveTableSize(size: number | undefined): number {
 }
 
 function resolveFaults(faults: VirtualDeviceFaults): VirtualDeviceFaults {
-  if (!["none", "no-response", "bad-crc", "exception"].includes(faults.mode)) {
+  if (!virtualFaultModes.includes(faults.mode)) {
     throw new Error(`Modo de falla desconocido: ${String(faults.mode)}`);
   }
 
@@ -525,6 +644,21 @@ function summarize(device: VirtualSlaveDevice): VirtualDeviceSummary {
     },
     labels: cloneLabels(device.labels),
     faults: { ...device.faults },
-    requests: device.requests
+    requests: device.requests,
+    generators: device.generators.map((generator) => ({ ...generator }))
   };
+}
+
+/** FC11/FC12 bookkeeping after one addressed request. */
+function recordEvent(diag: SlaveDiagnostics, functionCode: number, result: SlavePduResult): void {
+  const exception = result.kind === "response" && isExceptionFunctionCode(result.pdu[0]);
+  if (exception) diag.busExceptions += 1;
+  if (result.kind !== "response") diag.noResponse += 1;
+  const isEventQuery = functionCode === FunctionCode.GetCommEventCounter || functionCode === FunctionCode.GetCommEventLog;
+  if (!exception && !isEventQuery && result.kind === "response") diag.eventCount = (diag.eventCount + 1) & 0xffff;
+  if (isEventQuery) return;
+  // Receive event (bit 7) then send event (bit 6; bit 0 = exception sent).
+  diag.events.unshift(0x80);
+  if (result.kind === "response") diag.events.unshift(0x40 | (exception ? 0x01 : 0x00));
+  if (diag.events.length > 64) diag.events.length = 64;
 }

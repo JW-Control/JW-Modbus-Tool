@@ -1,5 +1,6 @@
-import { formatAdu } from "../../shared/modbus/adu.js";
-import { functionCodeName } from "../../shared/modbus/functionCodes.js";
+import { expectedAduLength, formatAdu } from "../../shared/modbus/adu.js";
+import { diagnosticSubFunctionName, functionCodeName } from "../../shared/modbus/functionCodes.js";
+import { exceptionCodeName } from "../../shared/modbus/exceptions.js";
 import { decodeResponsePdu, encodeRequestPdu, type ModbusRequest } from "../../shared/modbus/pdu.js";
 import { fromHex } from "../../shared/modbus/adu.js";
 import {
@@ -18,7 +19,7 @@ import {
   type WriteSingleCoilCommand,
   type WriteSingleRegisterCommand
 } from "../../shared/modbus/masterActionTypes.js";
-import { masterConnection, type MasterTransaction } from "./masterConnection.js";
+import { masterConnection, masterConnections, type MasterTransaction } from "./masterConnection.js";
 
 const defaultTimeoutMs = 1000;
 
@@ -27,8 +28,33 @@ const defaultTimeoutMs = 1000;
  * and decodes the reply. Timeouts and I/O errors are thrown; CRC/LRC errors,
  * exceptions and malformed replies come back in the result.
  */
+const BROADCAST_FUNCTIONS = new Set([5, 6, 8, 15, 16, 21, 22]);
+/** Turnaround delay after a broadcast (Modbus over serial line, 100-200 ms typical). */
+export const BROADCAST_TURNAROUND_MS = 150;
+
 export async function executeModbusRequest(command: ModbusCommand): Promise<RtuMasterActionResult> {
   const pdu = encodeRequestPdu(command.request);
+  const masterConnection = masterConnections.get(command.connectionId);
+
+  if (command.unitId === 0 && masterConnection.framing !== "tcp") {
+    if (!BROADCAST_FUNCTIONS.has(command.request.fc)) {
+      throw new Error("El ID 0 es broadcast: solo sirve para escrituras (FC5, FC6, FC15, FC16, FC22), nadie responde lecturas");
+    }
+    const sent = await masterConnection.broadcastPdu(pdu, BROADCAST_TURNAROUND_MS);
+    return {
+      timestamp: new Date().toISOString(),
+      elapsedMs: sent.elapsedMs,
+      unitId: 0,
+      functionCode: command.request.fc,
+      summary: `Broadcast enviado: ${describe(command.request)} (sin respuesta, como indica Modbus)`,
+      txHex: formatAdu(sent.framing, sent.request),
+      rxHex: "",
+      crcOk: true,
+      framing: sent.framing,
+      broadcast: true
+    };
+  }
+
   const transaction = await masterConnection.transactPdu(command.unitId, pdu, command.timeoutMs ?? defaultTimeoutMs);
   return interpret(command.unitId, command.request, transaction);
 }
@@ -67,6 +93,12 @@ export async function sendRawFrame(command: RawFrameCommand): Promise<RtuMasterA
 function interpret(unitId: number, request: ModbusRequest, transaction: MasterTransaction): RtuMasterActionResult {
   const { parsed } = transaction;
   const base = baseResult(unitId, transaction, parsed.pdu[0] ?? request.fc);
+  const expected = expectedAduLength(transaction.framing, transaction.response, "response");
+
+  if (expected !== null && transaction.response.length < expected) {
+    const message = `Trama incompleta: llegaron ${transaction.response.length} de ${expected} bytes`;
+    return { ...base, crcOk: false, checkError: message, summary: message };
+  }
 
   if (!parsed.checkOk) {
     return { ...base, summary: parsed.checkError === "Error de LRC" ? "LRC error in response" : parsed.checkError === "Error de CRC" ? "CRC error in response" : parsed.checkError ?? "Invalid frame" };
@@ -94,7 +126,13 @@ function interpret(unitId: number, request: ModbusRequest, transaction: MasterTr
     values: decoded.bits,
     registerValues: decoded.registers,
     serverId: decoded.serverId,
-    deviceId: decoded.deviceId
+    deviceId: decoded.deviceId,
+    exceptionStatus: decoded.exceptionStatus,
+    diagnostic: decoded.diagnostic,
+    eventCounter: decoded.eventCounter,
+    eventLog: decoded.eventLog,
+    fileRecords: decoded.fileRecords,
+    fifo: decoded.fifo
   };
 }
 
@@ -139,6 +177,20 @@ function describe(request: ModbusRequest): string {
       return `FC23 Read ${request.readStartAddress}:${request.readQuantity} / Write ${request.writeStartAddress}:${request.values.length}`;
     case 43:
       return `FC43/14 Read Device Identification (código ${request.readDeviceIdCode})`;
+    case 7:
+      return "FC7 Read Exception Status";
+    case 8:
+      return `FC8 Diagnostics ${diagnosticSubFunctionName(request.subFunction)}`;
+    case 11:
+      return "FC11 Get Comm Event Counter";
+    case 12:
+      return "FC12 Get Comm Event Log";
+    case 20:
+      return `FC20 Read File Record ${request.records.map((ref) => `archivo ${ref.file} reg ${ref.record}:${ref.length}`).join(", ")}`;
+    case 21:
+      return `FC21 Write File Record archivo ${request.file} reg ${request.record}:${request.values.length}`;
+    case 24:
+      return `FC24 Read FIFO Queue ${request.pointerAddress}`;
   }
 }
 
@@ -147,7 +199,7 @@ function hex4(value: number): string {
 }
 
 function exceptionName(code: number): string {
-  return ["", "Illegal Function", "Illegal Data Address", "Illegal Data Value", "Slave Device Failure"][code] ?? `Exception ${code}`;
+  return exceptionCodeName(code);
 }
 
 export function readCoils(command: ReadCoilsCommand): Promise<RtuMasterActionResult> {
