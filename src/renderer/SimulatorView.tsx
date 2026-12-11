@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { AlertTriangle, Info, Play, Plus, RefreshCw, Square, Trash2 } from "lucide-react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { AlertTriangle, ChevronDown, ChevronRight, Info, Play, Plus, RefreshCw, Square, Trash2 } from "lucide-react";
 import { INTERNAL_SIMULATOR_PATH, type SerialParity, type SerialPortDescriptor } from "../shared/serial/types.js";
 import { findVirtualDeviceTemplate, virtualDeviceTemplates } from "../shared/slave/templates.js";
 import type {
@@ -21,6 +21,10 @@ import "./simulator.css";
 const MAX_TRAFFIC_ROWS = 500;
 const DEFAULT_TABLE_SIZE = 64;
 const MAX_TABLE_SIZE = 9999;
+const SECTIONS_STORAGE_KEY = "jwmt.simulator.sections";
+
+type SectionId = "serial" | "tcp";
+type SectionsOpen = Record<SectionId, boolean>;
 
 // Display offsets follow the convention used by the master views (40000 + offset for FC03, etc.).
 const tables: Array<{ id: SlaveTable; label: string; functions: string; base: number; access: string }> = [
@@ -74,6 +78,7 @@ export function SimulatorView({ masterPort, masterConnected, onMessage }: { mast
   const [newId, setNewId] = useState("1");
   const [newName, setNewName] = useState("");
   const [newSize, setNewSize] = useState(String(DEFAULT_TABLE_SIZE));
+  const [sectionsOpen, setSectionsOpen] = useState<SectionsOpen>(() => loadSectionsOpen());
   const selectedRef = useRef<number | null>(null);
   const refreshTimer = useRef<number | null>(null);
 
@@ -250,6 +255,12 @@ export function SimulatorView({ masterPort, masterConnected, onMessage }: { mast
     setState(result.value);
   }
 
+  function toggleSection(id: SectionId) {
+    const next = { ...sectionsOpen, [id]: !sectionsOpen[id] };
+    setSectionsOpen(next);
+    storeSectionsOpen(next);
+  }
+
   function applyTemplateSerial() {
     if (!templateSerial) return;
     setSettings({ ...settings, ...templateSerial });
@@ -258,11 +269,18 @@ export function SimulatorView({ masterPort, masterConnected, onMessage }: { mast
 
   return (
     <div className="simulator grid">
+      <div className="simSide">
       <section className="card simConfig">
         <header>
           <h2>Simulador slave</h2>
-          <span className={`simBadge ${state.running || internalActive ? "on" : ""}`}>{badge}</span>
         </header>
+        <SimSection
+          title="Puerto serie (RTU / ASCII)"
+          open={sectionsOpen.serial}
+          onToggle={() => toggleSection("serial")}
+          summary={`${settings.port || "Sin puerto"} · ${(settings.framing ?? "rtu").toUpperCase()} ${settings.baudRate} ${settings.dataBits}${settings.parity === "none" ? "N" : settings.parity[0].toUpperCase()}${settings.stopBits}`}
+          badge={<span className={`simBadge ${state.running || internalActive ? "on" : ""}`}>{badge}</span>}
+        >
         <div className="simFields">
           <label>Puerto
             <span className="simPortRow">
@@ -318,12 +336,14 @@ export function SimulatorView({ masterPort, masterConnected, onMessage }: { mast
         <p className="note"><Info size={16} />{internalActive
           ? "El master de la app está conectado por el canal interno: responde sin iniciar el simulador ni usar un puerto COM."
           : "Sin hardware: en Dispositivos, conecta el master a «Simulador interno (sin COM)». Iniciar el simulador solo hace falta para un puerto COM."}</p>
-        {state.devices.length === 0 && <p className="note"><Info size={16} />Agrega al menos un dispositivo virtual; sin ellos el simulador no responde a ningún ID.</p>}
-        <div className="simTcp">
-          <header>
-            <h3>Servidor Modbus TCP</h3>
-            <span className={`simBadge ${state.tcp ? "on" : ""}`}>{state.tcp ? `${state.tcp.clients} ${state.tcp.clients === 1 ? "cliente" : "clientes"}` : "Detenido"}</span>
-          </header>
+        </SimSection>
+        <SimSection
+          title="Servidor Modbus TCP"
+          open={sectionsOpen.tcp}
+          onToggle={() => toggleSection("tcp")}
+          summary={`${settings.tcpHost ?? "0.0.0.0"}:${settings.tcpPort ?? 502} · ${(settings.tcpFraming ?? "tcp") === "rtu" ? "RTU sobre TCP" : "MBAP"}`}
+          badge={<span className={`simBadge ${state.tcp ? "on" : ""}`}>{state.tcp ? `${state.tcp.clients} ${state.tcp.clients === 1 ? "cliente" : "clientes"}` : "Detenido"}</span>}
+        >
           <div className="simFields">
             <label>Escuchar en
               <select value={settings.tcpHost ?? "0.0.0.0"} disabled={Boolean(state.tcp)} onChange={(event) => setSettings({ ...settings, tcpHost: event.target.value })}>
@@ -345,7 +365,8 @@ export function SimulatorView({ masterPort, masterConnected, onMessage }: { mast
             {state.tcp ? <><Square size={15} />Detener servidor TCP</> : <><Play size={15} />Iniciar servidor TCP</>}
           </button>
           {state.tcp ? <p className="note"><Info size={16} />Conecta el master a {state.tcp.host === "0.0.0.0" ? "la IP de esta PC" : "127.0.0.1"}, puerto {state.tcp.port}. Los mismos dispositivos virtuales responden por serie y por TCP.</p> : null}
-        </div>
+        </SimSection>
+        {state.devices.length === 0 && <p className="note"><Info size={16} />Agrega al menos un dispositivo virtual; sin ellos el simulador no responde a ningún ID.</p>}
         <div className="simCounters">
           <Counter label="Peticiones" value={state.counters.requests} />
           <Counter label="Respondidas" value={state.counters.responses} tone="ok" />
@@ -388,6 +409,9 @@ export function SimulatorView({ masterPort, masterConnected, onMessage }: { mast
         </div>
       </section>
 
+      </div>
+
+      <div className="simMain">
       <section className="card simMemory">
         <header>
           <h2>{device ? `Memoria · ${device.name} (ID ${device.unitId})` : "Memoria"}</h2>
@@ -440,6 +464,7 @@ export function SimulatorView({ masterPort, masterConnected, onMessage }: { mast
           </div>
         )}
       </section>
+      </div>
     </div>
   );
 }
@@ -500,6 +525,37 @@ function RegisterInput({ value, onCommit }: { value: number; onCommit: (value: n
   }
 
   return <input className="simRegInput" inputMode="numeric" value={draft} onFocus={() => setEditing(true)} onChange={(event) => setDraft(event.target.value)} onBlur={commit} onKeyDown={onKeyDown} />;
+}
+
+function SimSection({ title, summary, badge, open, onToggle, children }: { title: string; summary: string; badge: ReactNode; open: boolean; onToggle: () => void; children: ReactNode }) {
+  return (
+    <div className={`simSection ${open ? "open" : ""}`}>
+      <button type="button" className="simSectionHead" aria-expanded={open} onClick={onToggle}>
+        {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+        <span className="simSectionTitle">{title}{!open && <small>{summary}</small>}</span>
+        {badge}
+      </button>
+      {open && <div className="simSectionBody">{children}</div>}
+    </div>
+  );
+}
+
+function loadSectionsOpen(): SectionsOpen {
+  try {
+    const raw = localStorage.getItem(SECTIONS_STORAGE_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : null;
+    if (parsed && typeof parsed === "object") {
+      const value = parsed as Partial<SectionsOpen>;
+      return { serial: value.serial === true, tcp: value.tcp === true };
+    }
+  } catch {
+    // localStorage puede no estar disponible.
+  }
+  return { serial: false, tcp: false };
+}
+
+function storeSectionsOpen(value: SectionsOpen) {
+  try { localStorage.setItem(SECTIONS_STORAGE_KEY, JSON.stringify(value)); } catch { /* sin almacenamiento */ }
 }
 
 function Counter({ label, value, tone }: { label: string; value: number; tone?: "ok" | "bad" | "purple" | "warn" }) {

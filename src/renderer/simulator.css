@@ -3,7 +3,17 @@
   flex: 1;
   min-height: 0;
   grid-template-columns: 360px minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+
+/* Columnas independientes: la altura de la izquierda no empuja la tabla de tráfico */
+.simSide,
+.simMain {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  min-width: 0;
 }
 
 .simulator .card {
@@ -16,10 +26,11 @@
   color: var(--muted);
 }
 
-.simConfig { grid-column: 1; grid-row: 1; }
-.simDevices { grid-column: 1; grid-row: 2; overflow: auto; }
-.simMemory { grid-column: 2; grid-row: 1; max-height: 520px; }
-.simTraffic { grid-column: 2; grid-row: 2; }
+.simConfig { flex: 0 0 auto; }
+.simDevices { flex: 1 1 0; min-height: 160px; overflow: auto; }
+.simSide { overflow-y: auto; scrollbar-width: thin; }
+.simMemory { flex: 1 1 0; min-height: 220px; }
+.simTraffic { flex: 1 1 0; min-height: 220px; }
 
 .simConfig h2 { color: #dd85ff; }
 
@@ -62,10 +73,51 @@
 
 .simPortRow button { padding: 0; }
 
-.simConfig > button {
-  margin-top: 12px;
-  min-height: 40px;
+.simSectionBody > button {
+  width: 100%;
+  margin-top: 10px;
+  min-height: 38px;
 }
+
+/* Secciones plegables (puerto serie y servidor TCP) */
+.simSection { border-top: 1px solid #2d5c7566; }
+.simSection:first-of-type { border-top: 0; }
+
+.simSectionHead {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 2px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #dd85ff;
+  text-align: left;
+}
+
+.simSectionHead:hover { background: #a66cff14; }
+.simSectionHead > svg { flex-shrink: 0; }
+
+.simSectionTitle {
+  display: grid;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+  font-size: .95rem;
+}
+
+.simSectionTitle small {
+  overflow: hidden;
+  color: var(--muted);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.simSectionBody { padding: 4px 0 12px; }
 
 .simStop {
   border-color: #ff525299;
@@ -83,7 +135,7 @@
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 6px;
-  margin-top: 12px;
+  margin-top: 10px;
 }
 
 .simCounter {
@@ -264,8 +316,3 @@
   min-height: 16px;
   margin: 0;
 }
-
-/* Servidor Modbus TCP del simulador */
-.simTcp { display: grid; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid #2d5c7566; }
-.simTcp > header { display: flex; justify-content: space-between; align-items: center; }
-.simTcp h3 { font-size: .98rem; color: #dd85ff; margin: 0; }
